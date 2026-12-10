@@ -25,15 +25,31 @@ const json = (status: number, data: unknown) =>
     headers: { "Content-Type": "application/json" },
   });
 
-function isServiceRole(req: Request): boolean {
-  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!token || !SERVICE_KEY) return false;
-  return token === SERVICE_KEY;
+// 받은 토큰이 service_role인지: 함수 env 키와 같으면 통과. 아니면 PostgREST에 그 토큰으로 요청해
+// 서명이 유효한지(200) 확인한 뒤 JWT의 role 클레임을 본다(레거시 service_role JWT 문자열이 env와 달라도 통과).
+async function serviceToken(req: Request): Promise<string | null> {
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return null;
+  if (SERVICE_KEY && token === SERVICE_KEY) return token;
+  let role = "";
+  try {
+    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    role = JSON.parse(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4))).role ?? "";
+  } catch {
+    return null;
+  }
+  if (role !== "service_role") return null;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/decisions?select=id&limit=1`, {
+    headers: { apikey: token, Authorization: `Bearer ${token}` },
+  });
+  await res.body?.cancel();
+  return res.ok ? token : null;
 }
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json(405, { error: "method not allowed" });
-  if (!isServiceRole(req)) return json(401, { error: "unauthorized" });
+  const key = await serviceToken(req);
+  if (!key) return json(401, { error: "unauthorized" });
   if (!ensureVapid()) return json(500, { error: "VAPID secrets not set" });
 
   let input: { decision_id?: string; body?: string };
@@ -44,7 +60,7 @@ Deno.serve(async (req) => {
   }
   if (!input.decision_id) return json(400, { error: "decision_id required" });
 
-  const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
+  const db = createClient(SUPABASE_URL, key, { auth: { persistSession: false } });
 
   const { data: decision, error: dErr } = await db
     .from("decisions")
