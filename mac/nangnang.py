@@ -168,6 +168,7 @@ class Api:
         try:
             with self.opener(req, timeout=15) as resp:
                 raw = resp.read()
+                self.last_status = getattr(resp, "status", None) or 200
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
             raise RuntimeError(f"{method} {path.split('?')[0]} → HTTP {e.code}: {detail}") from None
@@ -188,7 +189,8 @@ class Api:
             body["body"] = body_text
         if lang:
             body["lang"] = lang
-        return self.request("POST", "/functions/v1/notify", body)
+        res = self.request("POST", "/functions/v1/notify", body)
+        return dict(res if isinstance(res, dict) else {}, status=getattr(self, "last_status", 200))
 
     def answered(self, head=None):
         params = {"status": "eq.answered", "select": "id,head,no,choice", "order": "answered_at.asc"}
@@ -205,6 +207,17 @@ class Api:
         q = urllib.parse.urlencode({"head": f"eq.{head}", "no": f"eq.{no}"})
         return self.request("PATCH", f"/rest/v1/decisions?{q}",
                             {"status": "done", "result": result}, prefer="return=representation") or []
+
+
+def notify_lines(res):
+    """notify 응답 → 출력 줄. 예: 'notify 200 · sent 1', sent 0이면 경고 한 줄 더."""
+    if not isinstance(res, dict):
+        return []
+    sent = res.get("sent")
+    lines = [f"notify {res.get('status', '?')} · sent {sent if sent is not None else '?'}"]
+    if sent == 0:
+        lines.append("⚠ 폰 알림 등록 없음(push_subscriptions 0)")
+    return lines
 
 
 def now_iso():
@@ -241,8 +254,10 @@ def cmd_report(api, notes, no, head=None, force=False, out=print):
             return existing[0]
     row = api.insert(block)
     try:
-        api.notify(row["id"], lang)
+        res = api.notify(row["id"], lang)
         out(f"보냄: 헤드 {block['head']} 결재#{no} {block['title']}")
+        for line in notify_lines(res):
+            out(line)
     except Exception as e:  # 넣기는 됐으니 알림 실패만 알린다
         out(f"넣음(알림 실패: {e}): 헤드 {block['head']} 결재#{no}")
     return row
@@ -289,7 +304,9 @@ def cmd_result(api, no, text, head=None, out=print):
     out(f"끝: 헤드 {head} 결재#{no} — {text}")
     row = rows[0]
     try:
-        api.notify(row["id"], guess_lang(row.get("title")), "✅ " + text)
+        res = api.notify(row["id"], guess_lang(row.get("title")), "✅ " + text)
+        for line in notify_lines(res):
+            out(line)
     except Exception as e:  # 기록은 됐으니 알림 실패만 알린다
         out(f"(결과 알림 실패: {e})")
     return rows
