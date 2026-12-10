@@ -18,7 +18,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       맥이 꺼져 있던 동안 밀린 answered도 켜면 모두 전달한다. --once는 한 번만 보고 끝.
 
   python3 mac/nangnang.py result <결재번호> '<한 줄>' [--head N]
-      그 결재를 status=done으로 바꾸고 result를 기록한다.
+      그 결재를 status=done으로 바꾸고 result를 기록한 뒤 notify로 '✅ <한 줄>' 푸시를 보낸다
+      (제목에 한글이 없으면 lang:"en").
 
 설정(환경 변수, 공용 계약 contract-v0)
   NANGNANG_SUPABASE_URL   Supabase 프로젝트 URL
@@ -181,8 +182,10 @@ class Api:
         rows = self.request("POST", "/rest/v1/decisions", row, prefer="return=representation")
         return rows[0]
 
-    def notify(self, decision_id, lang=None):
+    def notify(self, decision_id, lang=None, body_text=None):
         body = {"decision_id": decision_id}
+        if body_text:
+            body["body"] = body_text
         if lang:
             body["lang"] = lang
         return self.request("POST", "/functions/v1/notify", body)
@@ -284,7 +287,17 @@ def cmd_result(api, no, text, head=None, out=print):
     if not rows:
         raise SystemExit(f"헤드 {head} 결재#{no}가 없습니다")
     out(f"끝: 헤드 {head} 결재#{no} — {text}")
+    row = rows[0]
+    try:
+        api.notify(row["id"], guess_lang(row.get("title")), "✅ " + text)
+    except Exception as e:  # 기록은 됐으니 알림 실패만 알린다
+        out(f"(결과 알림 실패: {e})")
     return rows
+
+
+def guess_lang(title):
+    """블록 언어: 제목에 한글이 없으면 영어 블록으로 본다."""
+    return None if title and re.search(r"[가-힣]", title) else ("en" if title else None)
 
 
 def main(argv=None):
