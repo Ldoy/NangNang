@@ -45,8 +45,9 @@ class FakeApi:
         self.rows.append(row)
         return row
 
-    def notify(self, did, lang=None):
+    def notify(self, did, lang=None, body_text=None):
         self.notified.append(did)
+        self.bodies = getattr(self, "bodies", []) + [body_text]
         self.langs = getattr(self, "langs", []) + [lang]
 
     def answered(self, head=None):
@@ -204,6 +205,16 @@ class WatchTest(unittest.TestCase):
         r.update(status="answered", choice="①")
         n.deliver_once(self.api, "s", head="N", send=self.send, out=lambda *_: None)
         self.assertEqual([t for _, t in self.sent], ["결재#7 ①"])
+
+    def test_result_sends_push(self):
+        self.api.rows[0]["title"] = "릴리스"
+        r = self.api.insert({"head": "N", "no": 9, "title": "Ship v0.1"})
+        q = lambda *_: None
+        n.cmd_result(self.api, 7, "배포 끝", head="N", out=q)
+        n.cmd_result(self.api, 9, "shipped", head="N", out=q)
+        self.assertEqual(self.api.notified, ["id0", r["id"]])
+        self.assertEqual(self.api.bodies, ["✅ 배포 끝", "✅ shipped"])
+        self.assertEqual(self.api.langs, [None, "en"])
 
     def test_result(self):
         n.cmd_result(self.api, 7, "머지함", head="N", out=lambda *_: None)
