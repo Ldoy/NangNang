@@ -23,6 +23,13 @@ NOTES = """# 수신함
 """
 
 
+EN_NOTES = """- [12-10 21:00] (Head N) Decision#5: Ship v0.1
+  Options: ① Merge (recommended) ② Hold
+  Reason: CI green
+  Undo: revert PR
+"""
+
+
 class FakeApi:
     """decisions 테이블을 메모리로 흉내(조건부 update 포함)."""
 
@@ -38,8 +45,9 @@ class FakeApi:
         self.rows.append(row)
         return row
 
-    def notify(self, did):
+    def notify(self, did, lang=None):
         self.notified.append(did)
+        self.langs = getattr(self, "langs", []) + [lang]
 
     def answered(self, head=None):
         return [dict(r) for r in self.rows if r["status"] == "answered" and (not head or r["head"] == head)]
@@ -90,6 +98,17 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(b["reason"], "결재#2 ① 사례")
         self.assertEqual(b["why"], "되돌리기: 가능")
 
+    def test_english_block(self):
+        b = n.parse_block(EN_NOTES, 5)
+        self.assertEqual((b["head"], b["title"], b["kind"], b["lang"]), ("N", "Ship v0.1", "General", "en"))
+        self.assertEqual(b["reason"], "CI green")
+        self.assertEqual(b["why"], "Undo: revert PR")
+        self.assertEqual([(o["label"], o["recommended"]) for o in b["options"]],
+                         [("Merge", True), ("Hold", False)])
+
+    def test_korean_block_has_no_lang(self):
+        self.assertIsNone(n.parse_block(NOTES, 7)["lang"])
+
     def test_missing(self):
         with self.assertRaises(n.ParseError):
             n.parse_block(NOTES, 99)
@@ -122,6 +141,18 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(self.api.rows), 1)
         self.assertEqual(self.api.notified, ["id0"])
         self.assertIn("건너뜀", msgs[1])
+
+    def test_english_report_sends_lang_and_no_lang_column(self):
+        with open(self.tmp.name, "w", encoding="utf-8") as f:
+            f.write(EN_NOTES)
+        n.cmd_report(self.api, self.tmp.name, 5, out=lambda *_: None)
+        n.cmd_report(self.api, self.tmp.name, 5, head="Z", force=True, out=lambda *_: None)
+        self.assertEqual(self.api.langs, ["en", "en"])
+        self.assertNotIn("lang", self.api.rows[0])
+
+    def test_korean_report_omits_lang(self):
+        n.cmd_report(self.api, self.tmp.name, 7, out=lambda *_: None)
+        self.assertEqual(self.api.langs, [None])
 
     def test_head_override(self):
         n.cmd_report(self.api, self.tmp.name, 7, head="Z", out=lambda *_: None)
@@ -203,6 +234,25 @@ class ApiTest(unittest.TestCase):
         self.assertIn("status=eq.answered", seen["url"])
         self.assertEqual(seen["prefer"], "return=representation")
         self.assertEqual(seen["auth"], "Bearer k")
+
+    def test_notify_body_lang(self):
+        bodies = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(req, timeout):
+            bodies.append(json.loads(req.data))
+            return Resp(b"")
+
+        api = n.Api("https://x", "k", opener=opener)
+        api.notify("d1")
+        api.notify("d2", "en")
+        self.assertEqual(bodies, [{"decision_id": "d1"}, {"decision_id": "d2", "lang": "en"}])
 
     def test_cmux_commands(self):
         calls = []
