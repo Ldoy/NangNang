@@ -1,3 +1,5 @@
+English: [README.en.md](README.en.md)
+
 # 냥냥 (NangNang)
 
 > 🐱 냥냥이 보고합니다.
@@ -8,7 +10,14 @@
 카드에서 고르면 맥의 원래 세션에 답이 들어가 작업이 이어지게 해주는 도구입니다. (Supabase 빌더데이 출품작)
 
 - 소개 페이지: `/guide` (English: `/guide/en`)
-- 데모 영상: _(곧 추가)_
+- 데모: 아래 4컷
+
+## 데모
+
+| ① | ② | ③ | ④ |
+|---|---|---|---|
+| <img src="public/demo/1-card.png" width="180" alt="1"> | <img src="public/demo/2-chosen.png" width="180" alt="2"> | <img src="public/demo/3-mac-resume.png" width="260" alt="3"> | <img src="public/demo/4-done.png" width="180" alt="4"> |
+| 폰에 결정 카드 도착<br>Decision card lands on the phone | 추천안으로 확정<br>Confirm the recommended option | 맥 헤드 세션이 그 답으로 바로 재개<br>The Mac head session resumes with that answer | 머지·배포 끝, 결과 한 줄이 폰에<br>Merged & deployed — result line back on the phone |
 
 ## 흐름
 

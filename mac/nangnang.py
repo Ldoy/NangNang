@@ -6,7 +6,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
 사용법
   python3 mac/nangnang.py report <notes파일> <결재번호> [--head N] [--force]
       notes 파일에서 RULES 4절 결재 블록(`결재#<번호>: 제목`, `종류:`, `선택지:`, `근거:`,
-      `되돌리기:`)을 읽어 decisions에 넣고 Edge Function notify를 부른다.
+      `되돌리기:`)을 읽어 — 영어 블록(`Decision#<번호>:`, Kind/Options/Reason/Undo, `(recommended)`)도 읽고
+      이때 notify에 lang:"en"을 붙여 decisions에 넣고 Edge Function notify를 부른다.
       같은 head·번호가 이미 있으면 건너뛴다(--force면 새로 넣음).
       --head를 안 주면 블록의 `(N3)`·`(헤드 N)`에서 헤드 글자를, 그것도 없으면 NANGNANG_HEAD를 쓴다.
 
@@ -17,7 +18,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       맥이 꺼져 있던 동안 밀린 answered도 켜면 모두 전달한다. --once는 한 번만 보고 끝.
 
   python3 mac/nangnang.py result <결재번호> '<한 줄>' [--head N]
-      그 결재를 status=done으로 바꾸고 result를 기록한다.
+      그 결재를 status=done으로 바꾸고 result를 기록한 뒤 notify로 '✅ <한 줄>' 푸시를 보낸다
+      (제목에 한글이 없으면 lang:"en").
 
 설정(환경 변수, 공용 계약 contract-v0)
   NANGNANG_SUPABASE_URL   Supabase 프로젝트 URL
@@ -43,6 +45,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
+# 영어 블록 칸 이름 → 한국어 칸 이름
+EN_FIELDS = {"kind": "종류", "options": "선택지", "reason": "근거", "undo": "되돌리기"}
 
 
 # ---------- .env ----------
@@ -82,9 +86,9 @@ def parse_options(text):
         key, label = parts[i], parts[i + 1] if i + 1 < len(parts) else ""
         label = label.strip()
         rec = False
-        if re.search(r"\(추천\)", label):
+        if re.search(r"\((추천|recommended)\)", label, re.I):
             rec = True
-            label = re.sub(r"\s*\(추천\)\s*", " ", label).strip()
+            label = re.sub(r"\s*\((추천|recommended)\)\s*", " ", label, flags=re.I).strip()
         opts.append({"key": key, "label": label, "recommended": rec})
         i += 2
     return opts
@@ -93,12 +97,13 @@ def parse_options(text):
 def parse_block(text, no):
     """notes 텍스트에서 결재#<no> 블록을 찾아 dict로. 없으면 ParseError."""
     lines = text.splitlines()
-    head_re = re.compile(rf"결재#{int(no)}\s*[:：]\s*(.*)$")
+    head_re = re.compile(rf"(결재|Decision)\s*#\s*{int(no)}\s*[:：]\s*(.*)$", re.I)
     start = None
     for idx, line in enumerate(lines):
         m = head_re.search(line)
         if m:
-            start, title, first = idx, m.group(1).strip(), line
+            start, title, first = idx, m.group(2).strip(), line
+            en = m.group(1).lower() == "decision"
             break
     if start is None:
         raise ParseError(f"결재#{no} 블록을 찾지 못했습니다")
@@ -115,10 +120,11 @@ def parse_block(text, no):
             break
         m = re.match(r"^([^:：]{1,10})\s*[:：]\s*(.*)$", s)
         if m:
-            fields[m.group(1).strip()] = m.group(2).strip()
+            key = m.group(1).strip()
+            fields[EN_FIELDS.get(key.lower(), key)] = m.group(2).strip()
 
     head = None
-    m = re.search(r"\(헤드\s*([A-Z])\)", first) or re.search(r"\(([A-Z])\d+\)", first)
+    m = re.search(r"\((?:헤드|Head)\s*([A-Z])\)", first) or re.search(r"\(([A-Z])\d+\)", first)
     if m:
         head = m.group(1)
 
@@ -130,11 +136,13 @@ def parse_block(text, no):
         "head": head,
         "no": int(no),
         "title": title,
-        "kind": fields.get("종류", "일반") or "일반",
+        "kind": fields.get("종류") or ("General" if en else "일반"),
         "reason": fields.get("근거"),
         "tried": None,
-        "why": f"되돌리기: {why}" if why else None,
+        "why": f"{'Undo' if en else '되돌리기'}: {why}" if why else None,
         "options": options,
+        # DB 칸 아님 — notify에만 씀. 머리가 Decision#이거나 제목에 한글이 없으면 영어
+        "lang": "en" if en else guess_lang(title),
     }
 
 
@@ -161,6 +169,7 @@ class Api:
         try:
             with self.opener(req, timeout=15) as resp:
                 raw = resp.read()
+                self.last_status = getattr(resp, "status", None) or 200
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
             raise RuntimeError(f"{method} {path.split('?')[0]} → HTTP {e.code}: {detail}") from None
@@ -175,8 +184,14 @@ class Api:
         rows = self.request("POST", "/rest/v1/decisions", row, prefer="return=representation")
         return rows[0]
 
-    def notify(self, decision_id):
-        return self.request("POST", "/functions/v1/notify", {"decision_id": decision_id})
+    def notify(self, decision_id, lang=None, body_text=None):
+        body = {"decision_id": decision_id}
+        if body_text:
+            body["body"] = body_text
+        if lang:
+            body["lang"] = lang
+        res = self.request("POST", "/functions/v1/notify", body)
+        return dict(res if isinstance(res, dict) else {}, status=getattr(self, "last_status", 200))
 
     def answered(self, head=None):
         params = {"status": "eq.answered", "select": "id,head,no,choice", "order": "answered_at.asc"}
@@ -193,6 +208,17 @@ class Api:
         q = urllib.parse.urlencode({"head": f"eq.{head}", "no": f"eq.{no}"})
         return self.request("PATCH", f"/rest/v1/decisions?{q}",
                             {"status": "done", "result": result}, prefer="return=representation") or []
+
+
+def notify_lines(res):
+    """notify 응답 → 출력 줄. 예: 'notify 200 · sent 1', sent 0이면 경고 한 줄 더."""
+    if not isinstance(res, dict):
+        return []
+    sent = res.get("sent")
+    lines = [f"notify {res.get('status', '?')} · sent {sent if sent is not None else '?'}"]
+    if sent == 0:
+        lines.append("⚠ 폰 알림 등록 없음(push_subscriptions 0)")
+    return lines
 
 
 def now_iso():
@@ -220,6 +246,7 @@ def resolve_head(arg, parsed=None):
 def cmd_report(api, notes, no, head=None, force=False, out=print):
     with open(notes, encoding="utf-8") as f:
         block = parse_block(f.read(), no)
+    lang = block.pop("lang", None)
     block["head"] = resolve_head(head, block)
     if not force:
         existing = api.find(block["head"], block["no"])
@@ -228,8 +255,10 @@ def cmd_report(api, notes, no, head=None, force=False, out=print):
             return existing[0]
     row = api.insert(block)
     try:
-        api.notify(row["id"])
+        res = api.notify(row["id"], lang)
         out(f"보냄: 헤드 {block['head']} 결재#{no} {block['title']}")
+        for line in notify_lines(res):
+            out(line)
     except Exception as e:  # 넣기는 됐으니 알림 실패만 알린다
         out(f"넣음(알림 실패: {e}): 헤드 {block['head']} 결재#{no}")
     return row
@@ -274,7 +303,19 @@ def cmd_result(api, no, text, head=None, out=print):
     if not rows:
         raise SystemExit(f"헤드 {head} 결재#{no}가 없습니다")
     out(f"끝: 헤드 {head} 결재#{no} — {text}")
+    row = rows[0]
+    try:
+        res = api.notify(row["id"], guess_lang(row.get("title")), "✅ " + text)
+        for line in notify_lines(res):
+            out(line)
+    except Exception as e:  # 기록은 됐으니 알림 실패만 알린다
+        out(f"(결과 알림 실패: {e})")
     return rows
+
+
+def guess_lang(title):
+    """블록 언어: 제목에 한글이 없으면 영어 블록으로 본다."""
+    return None if title and re.search(r"[가-힣]", title) else ("en" if title else None)
 
 
 def main(argv=None):

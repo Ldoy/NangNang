@@ -7,7 +7,13 @@ export const CONTENT = {
     lead: "Seamless work flow를 만들어보세요.",
     sub: "헤드 세션 결재를 폰 카드로, 답하면 맥 작업이 이어집니다.",
     badge: "Supabase 빌더데이 출품작",
-    videoSoon: "데모 영상이 곧 올라와요",
+    shotsTitle: "데모",
+    shots: [
+      "① 폰에 결정 카드 도착",
+      "② 추천안으로 확정",
+      "③ 맥 헤드 세션이 그 답으로 바로 재개",
+      "④ 머지·배포 끝, 결과 한 줄이 폰에",
+    ],
     problemTitle: "문제",
     problem:
       "AI 개발 세션을 여러 개 돌리면, 사람이 정해야 하는 순간마다 작업이 멈춥니다. 그 순간을 놓치면 맥 앞에 돌아올 때까지 아무것도 진행되지 않아요.",
@@ -40,7 +46,13 @@ export const CONTENT = {
     lead: "Build a seamless workflow.",
     sub: "Your head session's decisions arrive as phone cards — answer, and work resumes on your Mac.",
     badge: "Built for Supabase Builder Day",
-    videoSoon: "Demo video coming soon",
+    shotsTitle: "Demo",
+    shots: [
+      "① Decision card lands on the phone",
+      "② Confirm the recommended option",
+      "③ The Mac head session resumes with that answer",
+      "④ Merged & deployed — result line back on the phone",
+    ],
     problemTitle: "Problem",
     problem:
       "When you run several AI coding sessions at once, each one stalls whenever a human has to decide. Miss that moment and nothing moves until you are back at your Mac.",

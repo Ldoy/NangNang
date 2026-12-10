@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "냥냥",
-  description: "사람이 정해야 할 때만 고양이가 보고합니다.",
+  description: "사람이 정해야 할 때만 고양이가 보고합니다. · The cat only reports when a human needs to decide.",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg", apple: "/icon.svg" },
   appleWebApp: { capable: true, title: "냥냥", statusBarStyle: "default" },

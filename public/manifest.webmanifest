@@ -1,7 +1,7 @@
 {
   "name": "냥냥",
   "short_name": "냥냥",
-  "description": "사람이 정해야 할 때만 고양이가 보고합니다.",
+  "description": "사람이 정해야 할 때만 고양이가 보고합니다. · The cat only reports when a human needs to decide.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#fff4e6",

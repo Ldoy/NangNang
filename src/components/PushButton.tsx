@@ -3,6 +3,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import styles from "@/app/page.module.css";
 import { supabase, vapidPublicKey } from "@/lib/supabase";
+import { errText, useT } from "@/lib/i18n";
 
 function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64.length % 4)) % 4);
@@ -26,6 +27,7 @@ export function PushButton({ pin }: { pin: string }) {
   const support = useSyncExternalStore(noopSubscribe, readSupport, () => "ok" as const);
   const [own, setState] = useState<State>("idle");
   const [msg, setMsg] = useState("");
+  const t = useT();
   const state: State = support !== "ok" && own === "idle" ? support : own;
 
   useEffect(() => {
@@ -43,7 +45,7 @@ export function PushButton({ pin }: { pin: string }) {
     setState("working");
     setMsg("");
     try {
-      if (!vapidPublicKey) throw new Error("알림 키(VAPID)가 아직 설정되지 않았어요.");
+      if (!vapidPublicKey) throw new Error(t.noVapid);
       const perm = await Notification.requestPermission();
       if (perm !== "granted") {
         setState("denied");
@@ -57,7 +59,7 @@ export function PushButton({ pin }: { pin: string }) {
           applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
         }));
       const json = sub.toJSON();
-      if (!supabase) throw new Error("가짜 데이터 모드라 구독을 저장하지 않았어요.");
+      if (!supabase) throw new Error(t.fakeNoSave);
       const { error } = await supabase.rpc("save_push_subscription", {
         p_endpoint: json.endpoint,
         p_p256dh: json.keys?.p256dh,
@@ -72,14 +74,7 @@ export function PushButton({ pin }: { pin: string }) {
     }
   }
 
-  const label: Record<State, string> = {
-    idle: "🔔 알림 켜기",
-    working: "켜는 중…",
-    on: "🔔 알림 켜짐",
-    unsupported: "이 브라우저는 알림을 못 받아요 (iPhone은 홈 화면에 추가 후)",
-    denied: "알림이 막혀 있어요 · 브라우저 설정에서 허용해 주세요",
-    error: "🔔 알림 다시 켜기",
-  };
+  const label: Record<State, string> = t.push;
 
   return (
     <div className={styles.pushRow}>
@@ -90,7 +85,7 @@ export function PushButton({ pin }: { pin: string }) {
       >
         {label[state]}
       </button>
-      {msg && <p className={styles.error}>{msg}</p>}
+      {msg && <p className={styles.error}>{errText(t, msg)}</p>}
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import styles from "@/app/page.module.css";
+import { useT } from "@/lib/i18n";
 
 const PIN_KEY = "nangnang.pin";
 
@@ -49,6 +50,7 @@ export const pinStore = {
 
 export function PinGate() {
   const [pin, setPin] = useState("");
+  const t = useT();
 
   return (
     <form
@@ -63,8 +65,8 @@ export function PinGate() {
       <p className={styles.cat} aria-hidden>
         🐱
       </p>
-      <h2 className={styles.title}>처음 한 번만 PIN을 알려 주세요</h2>
-      <p className={styles.muted}>이 기기에 저장돼서 다음부터는 묻지 않아요.</p>
+      <h2 className={styles.title}>{t.pinTitle}</h2>
+      <p className={styles.muted}>{t.pinSub}</p>
       <input
         className={styles.pinInput}
         type="password"
@@ -76,7 +78,7 @@ export function PinGate() {
         aria-label="PIN"
       />
       <button className={styles.primary} type="submit" disabled={!pin.trim()}>
-        들어가기
+        {t.pinEnter}
       </button>
     </form>
   );

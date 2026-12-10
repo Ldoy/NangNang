@@ -3,17 +3,18 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import styles from "@/app/page.module.css";
 import { isFakeMode, supabase } from "@/lib/supabase";
-import { makeFakeDecisions } from "@/lib/fake";
+import { localizeFake, makeFakeDecisions } from "@/lib/fake";
 import type { Decision, DecisionStatus } from "@/lib/types";
 import { PinGate, clearPin, pinStore } from "./PinGate";
 import { PushButton } from "./PushButton";
+import { errText, useLang, useT, type Dict } from "@/lib/i18n";
 
-const STATUS: Record<DecisionStatus, { label: string; emoji: string; step: number }> = {
-  pending: { label: "결정 대기", emoji: "⏳", step: 0 },
-  answered: { label: "응답 저장 · 맥 연결 대기", emoji: "📨", step: 1 },
-  delivered: { label: "작업 재개", emoji: "🐾", step: 2 },
-  done: { label: "완료", emoji: "✅", step: 3 },
-  expired: { label: "만료", emoji: "💤", step: -1 },
+const STATUS: Record<DecisionStatus, { emoji: string; step: number }> = {
+  pending: { emoji: "⏳", step: 0 },
+  answered: { emoji: "📨", step: 1 },
+  delivered: { emoji: "🐾", step: 2 },
+  done: { emoji: "✅", step: 3 },
+  expired: { emoji: "💤", step: -1 },
 };
 const STEPS: DecisionStatus[] = ["pending", "answered", "delivered", "done"];
 
@@ -33,7 +34,9 @@ function upsert(list: Decision[], row: Decision): Decision[] {
 export function DecisionApp() {
   const pin = useSyncExternalStore(pinStore.subscribe, pinStore.get, pinStore.getServer); // null = 서버 렌더
   const urlId = useSyncExternalStore(noopSubscribe, readUrlId, () => null);
-  const [decisions, setDecisions] = useState<Decision[]>(() => (isFakeMode ? makeFakeDecisions() : []));
+  const t = useT();
+  const lang = useLang();
+  const [decisions, setDecisions] = useState<Decision[]>(() => (isFakeMode ? makeFakeDecisions(lang) : []));
   const [loading, setLoading] = useState(!isFakeMode);
   const [picked, setPicked] = useState<string | null | undefined>(undefined); // undefined = ?id= 따름
   const selectedId = picked === undefined ? urlId : picked;
@@ -71,30 +74,36 @@ export function DecisionApp() {
     };
   }, [pin]);
 
+  const shown = useMemo(
+    () => (isFakeMode ? decisions.map((d) => localizeFake(d, lang)) : decisions),
+    [decisions, lang],
+  );
+
   const pending = useMemo(
-    () => decisions.filter((d) => d.status === "pending" && !skipped.includes(d.id)),
-    [decisions, skipped],
+    () => shown.filter((d) => d.status === "pending" && !skipped.includes(d.id)),
+    [shown, skipped],
   );
 
   const current = useMemo(() => {
     if (selectedId) {
-      const d = decisions.find((x) => x.id === selectedId);
+      const d = shown.find((x) => x.id === selectedId);
       if (d) return d;
     }
-    return pending[pending.length - 1] ?? decisions[0] ?? null; // 오래된 대기부터
-  }, [decisions, pending, selectedId]);
+    return pending[pending.length - 1] ?? shown[0] ?? null; // 오래된 대기부터
+  }, [shown, pending, selectedId]);
 
   // 고른 게 없으면 추천 선택지가 기본
   const rec = current?.options?.find((o) => o.recommended) ?? current?.options?.[0];
   const choice = current ? (choices[current.id] ?? current.choice ?? rec?.key ?? null) : null;
   const error = err && (err.id === "" || err.id === current?.id) ? err.msg : "";
 
+  const fakeResult = t.fakeResult;
   const fakeAdvance = useCallback((id: string) => {
     const set = (patch: Partial<Decision>) =>
       setDecisions((list) => list.map((d) => (d.id === id ? { ...d, ...patch } : d)));
     setTimeout(() => set({ status: "delivered", delivered_at: new Date().toISOString() }), 2000);
-    setTimeout(() => set({ status: "done", result: "가짜 모드: 헤드가 이어서 진행했어요." }), 4500);
-  }, []);
+    setTimeout(() => set({ status: "done", result: fakeResult }), 4500);
+  }, [fakeResult]);
 
   async function confirm() {
     if (!current || !choice || !pin) return;
@@ -137,27 +146,28 @@ export function DecisionApp() {
 
   return (
     <>
-      {isFakeMode && <p className={styles.fakeBadge}>가짜 데이터 모드 · Supabase 연결 전</p>}
+      {isFakeMode && <p className={styles.fakeBadge}>{t.fakeBadge}</p>}
 
       {loading ? (
         <section className={styles.card}>
-          <p className={styles.muted}>냥냥이가 결정을 찾는 중…</p>
+          <p className={styles.muted}>{t.loading}</p>
         </section>
       ) : !current ? (
         <section className={styles.card}>
           <p className={styles.cat} aria-hidden>
             😺
           </p>
-          <h2 className={styles.title}>지금은 결정할 게 없어요</h2>
-          <p className={styles.muted}>새 결정이 오면 알림으로 불러 드릴게요.</p>
+          <h2 className={styles.title}>{t.emptyTitle}</h2>
+          <p className={styles.muted}>{t.emptySub}</p>
         </section>
       ) : (
         <DecisionCard
+          t={t}
           d={current}
           choice={choice}
           setChoice={(k) => setChoices((c) => ({ ...c, [current.id]: k }))}
           sending={sending}
-          error={error}
+          error={error ? errText(t, error) : ""}
           onConfirm={confirm}
           onLater={() => {
             setSkipped((s) => [...s, current.id]);
@@ -168,12 +178,12 @@ export function DecisionApp() {
 
       {pending.filter((d) => d.id !== current?.id).length > 0 && (
         <section className={styles.queue}>
-          <h3 className={styles.queueTitle}>대기 중인 결정 {pending.length}개</h3>
+          <h3 className={styles.queueTitle}>{t.queue(pending.length)}</h3>
           {pending
             .filter((d) => d.id !== current?.id)
             .map((d) => (
               <button key={d.id} className={styles.queueItem} onClick={() => setPicked(d.id)}>
-                {d.head ? `헤드 ${d.head} · ` : ""}결재#{d.no ?? "?"} {d.title}
+                {d.head ? `${t.head(d.head)} · ` : ""}{t.decisionNo}{d.no ?? "?"} {d.title}
               </button>
             ))}
         </section>
@@ -185,6 +195,7 @@ export function DecisionApp() {
 }
 
 function DecisionCard({
+  t,
   d,
   choice,
   setChoice,
@@ -193,6 +204,7 @@ function DecisionCard({
   onConfirm,
   onLater,
 }: {
+  t: Dict;
   d: Decision;
   choice: string | null;
   setChoice: (k: string) => void;
@@ -208,7 +220,7 @@ function DecisionCard({
   return (
     <section className={styles.card} aria-live="polite">
       <p className={styles.meta}>
-        {d.head ? `헤드 ${d.head}` : "냥냥"} · 결재#{d.no ?? "?"}
+        {d.head ? t.head(d.head) : "NangNang"} · {t.decisionNo}{d.no ?? "?"}
         {d.kind ? ` · ${d.kind}` : ""}
       </p>
       <h2 className={styles.title}>{d.title}</h2>
@@ -216,19 +228,19 @@ function DecisionCard({
       <dl className={styles.facts}>
         {d.reason && (
           <>
-            <dt>멈춘 이유</dt>
+            <dt>{t.reason}</dt>
             <dd>{d.reason}</dd>
           </>
         )}
         {d.tried && (
           <>
-            <dt>시도한 것</dt>
+            <dt>{t.tried}</dt>
             <dd>{d.tried}</dd>
           </>
         )}
         {d.why && (
           <>
-            <dt>추천 이유</dt>
+            <dt>{t.why}</dt>
             <dd>{d.why}</dd>
           </>
         )}
@@ -237,7 +249,7 @@ function DecisionCard({
       {open ? (
         <>
           <fieldset className={styles.options}>
-            <legend className={styles.srOnly}>선택지</legend>
+            <legend className={styles.srOnly}>{t.options}</legend>
             {(d.options ?? []).map((o) => (
               <label key={o.key} className={`${styles.option} ${choice === o.key ? styles.optionOn : ""}`}>
                 <input
@@ -249,38 +261,38 @@ function DecisionCard({
                 />
                 <span className={styles.optKey}>{o.key}</span>
                 <span className={styles.optLabel}>{o.label}</span>
-                {o.recommended && <span className={styles.rec}>추천</span>}
+                {o.recommended && <span className={styles.rec}>{t.recommended}</span>}
               </label>
             ))}
           </fieldset>
           {error && <p className={styles.error}>{error}</p>}
           <div className={styles.actions}>
             <button className={styles.primary} onClick={onConfirm} disabled={!choice || sending}>
-              {sending ? "보내는 중…" : `${choice ?? ""}로 확정`}
+              {sending ? t.sending : t.confirm(choice ?? "")}
             </button>
             <button className={styles.ghost} onClick={onLater} disabled={sending}>
-              나중에
+              {t.later}
             </button>
           </div>
         </>
       ) : (
         <p className={styles.answer}>
-          고른 답: <strong>{d.choice}</strong> {chosen?.label}
+          {t.chosen} <strong>{d.choice}</strong> {chosen?.label}
         </p>
       )}
 
-      <ol className={styles.steps} aria-label="진행 상태">
+      <ol className={styles.steps} aria-label={t.progress}>
         {STEPS.map((s) => {
           const n = STATUS[s].step;
           const cls = st.step >= n ? styles.stepOn : "";
           return (
             <li key={s} className={`${styles.step} ${cls} ${d.status === s ? styles.stepNow : ""}`}>
-              <span aria-hidden>{STATUS[s].emoji}</span> {STATUS[s].label}
+              <span aria-hidden>{STATUS[s].emoji}</span> {t.status[s]}
             </li>
           );
         })}
       </ol>
-      {d.status === "expired" && <p className={styles.muted}>💤 이 결정은 만료됐어요.</p>}
+      {d.status === "expired" && <p className={styles.muted}>{t.expired}</p>}
       {d.result && <p className={styles.result}>🐾 {d.result}</p>}
     </section>
   );
