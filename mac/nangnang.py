@@ -111,7 +111,7 @@ def parse_block(text, no):
     for line in lines[start + 1:]:
         s = line.strip()
         # 블록은 첫 줄보다 더 들여쓴 줄까지(빈 줄·새 항목에서 끝)
-        if not s or indent(line) <= base or "결재#" in s:
+        if not s or indent(line) <= base:
             break
         m = re.match(r"^([^:：]{1,10})\s*[:：]\s*(.*)$", s)
         if m:
