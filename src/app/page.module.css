@@ -247,3 +247,14 @@
 @media (prefers-reduced-motion: reduce) {
   .logo { animation: none; }
 }
+
+.guideLink {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  text-decoration: none;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 12px;
+}
