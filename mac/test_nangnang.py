@@ -1,0 +1,212 @@
+"""python3 -m unittest discover -s mac  (네트워크·cmux는 가짜)"""
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nangnang as n  # noqa: E402
+
+NOTES = """# 수신함
+## 보고
+- [12-10 20:10] (N3) 다른 보고 (근거: x)
+- [12-10 20:12] (N3) 결재#7: 알림 문구를 정해야 함
+  종류: 일반
+  선택지: ① 짧게 (추천) ② 길게 ③ 보류
+  근거: 폰 화면이 좁음
+  되돌리기: 가능 · 안 정하면 막히는 것: 푸시
+- [12-10 20:20] (N3) 결재#8: 다른 것
+  선택지: ① 가 ② 나 (추천)
+"""
+
+
+class FakeApi:
+    """decisions 테이블을 메모리로 흉내(조건부 update 포함)."""
+
+    def __init__(self):
+        self.rows = []
+        self.notified = []
+
+    def find(self, head, no):
+        return [r for r in self.rows if r["head"] == head and r["no"] == no]
+
+    def insert(self, row):
+        row = dict(row, id=f"id{len(self.rows)}", status="pending")
+        self.rows.append(row)
+        return row
+
+    def notify(self, did):
+        self.notified.append(did)
+
+    def answered(self, head=None):
+        return [dict(r) for r in self.rows if r["status"] == "answered" and (not head or r["head"] == head)]
+
+    def transition(self, did, frm, patch):
+        out = []
+        for r in self.rows:
+            if r["id"] == did and r["status"] == frm:
+                r.update(patch)
+                out.append(dict(r))
+        return out
+
+    def finish(self, head, no, result):
+        out = []
+        for r in self.find(head, no):
+            r.update(status="done", result=result)
+            out.append(r)
+        return out
+
+
+class ParseTest(unittest.TestCase):
+    def test_block(self):
+        b = n.parse_block(NOTES, 7)
+        self.assertEqual(b["head"], "N")
+        self.assertEqual(b["no"], 7)
+        self.assertEqual(b["title"], "알림 문구를 정해야 함")
+        self.assertEqual(b["kind"], "일반")
+        self.assertEqual(b["reason"], "폰 화면이 좁음")
+        self.assertTrue(b["why"].startswith("되돌리기: 가능"))
+        self.assertEqual(b["options"], [
+            {"key": "①", "label": "짧게", "recommended": True},
+            {"key": "②", "label": "길게", "recommended": False},
+            {"key": "③", "label": "보류", "recommended": False},
+        ])
+
+    def test_block_stops_at_next_item(self):
+        b = n.parse_block(NOTES, 8)
+        self.assertEqual(b["kind"], "일반")  # 기본값
+        self.assertEqual([o["recommended"] for o in b["options"]], [False, True])
+        self.assertIsNone(b["reason"])
+
+    def test_head_notes_style(self):
+        b = n.parse_block("- (헤드 B) 결재#3: 머지\n  선택지: ① 함 (추천) ② 안 함\n", 3)
+        self.assertEqual(b["head"], "B")
+
+    def test_missing(self):
+        with self.assertRaises(n.ParseError):
+            n.parse_block(NOTES, 99)
+        with self.assertRaises(n.ParseError):
+            n.parse_block("- (N3) 결재#1: 선택지 없음\n  종류: 일반\n", 1)
+
+    def test_dotenv_no_override(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+            f.write("# c\nA=1\nexport B='two'\nC=\"3\"\n")
+        env = {"A": "keep"}
+        n.load_dotenv([f.name], env)
+        os.unlink(f.name)
+        self.assertEqual(env, {"A": "keep", "B": "two", "C": "3"})
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+        self.tmp.write(NOTES)
+        self.tmp.close()
+        self.api = FakeApi()
+
+    def tearDown(self):
+        os.unlink(self.tmp.name)
+
+    def test_report_inserts_and_notifies_once(self):
+        msgs = []
+        n.cmd_report(self.api, self.tmp.name, 7, out=msgs.append)
+        n.cmd_report(self.api, self.tmp.name, 7, out=msgs.append)
+        self.assertEqual(len(self.api.rows), 1)
+        self.assertEqual(self.api.notified, ["id0"])
+        self.assertIn("건너뜀", msgs[1])
+
+    def test_head_override(self):
+        n.cmd_report(self.api, self.tmp.name, 7, head="Z", out=lambda *_: None)
+        self.assertEqual(self.api.rows[0]["head"], "Z")
+
+
+class WatchTest(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeApi()
+        r = self.api.insert({"head": "N", "no": 7})
+        r.update(status="answered", choice="①")
+        self.sent = []
+
+    def send(self, surface, text):
+        self.sent.append((surface, text))
+
+    def test_delivers_once(self):
+        q = lambda *_: None
+        self.assertEqual(n.deliver_once(self.api, "surface:1", send=self.send, out=q), 1)
+        self.assertEqual(n.deliver_once(self.api, "surface:1", send=self.send, out=q), 0)
+        self.assertEqual(self.sent, [("surface:1", "결재#7 ①")])
+        self.assertEqual(self.api.rows[0]["status"], "delivered")
+        self.assertTrue(self.api.rows[0]["delivered_at"])
+
+    def test_race_other_watcher_claimed(self):
+        stale = self.api.answered()          # 두 watch가 같은 목록을 봄
+        self.api.answered = lambda head=None: [dict(r) for r in stale]
+        q = lambda *_: None
+        n.deliver_once(self.api, "s", send=self.send, out=q)
+        n.deliver_once(self.api, "s", send=self.send, out=q)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_send_failure_reverts_for_retry(self):
+        def boom(*_):
+            raise RuntimeError("cmux 없음")
+        q = lambda *_: None
+        self.assertEqual(n.deliver_once(self.api, "s", send=boom, out=q), 0)
+        self.assertEqual(self.api.rows[0]["status"], "answered")
+        self.assertEqual(n.deliver_once(self.api, "s", send=self.send, out=q), 1)
+
+    def test_backlog_all_delivered(self):
+        r = self.api.insert({"head": "N", "no": 8})
+        r.update(status="answered", choice="②")
+        n.deliver_once(self.api, "s", send=self.send, out=lambda *_: None)
+        self.assertEqual([t for _, t in self.sent], ["결재#7 ①", "결재#8 ②"])
+
+    def test_head_filter(self):
+        r = self.api.insert({"head": "A", "no": 1})
+        r.update(status="answered", choice="①")
+        n.deliver_once(self.api, "s", head="N", send=self.send, out=lambda *_: None)
+        self.assertEqual([t for _, t in self.sent], ["결재#7 ①"])
+
+    def test_result(self):
+        n.cmd_result(self.api, 7, "머지함", head="N", out=lambda *_: None)
+        self.assertEqual(self.api.rows[0]["status"], "done")
+        self.assertEqual(self.api.rows[0]["result"], "머지함")
+
+
+class ApiTest(unittest.TestCase):
+    def test_conditional_patch_request(self):
+        seen = {}
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(req, timeout):
+            seen.update(url=req.full_url, method=req.get_method(), prefer=req.get_header("Prefer"),
+                        auth=req.get_header("Authorization"), body=json.loads(req.data))
+            return Resp(b"[]")
+
+        api = n.Api("https://x.supabase.co/", "k", opener=opener)
+        self.assertEqual(api.transition("u1", "answered", {"status": "delivered"}), [])
+        self.assertEqual(seen["method"], "PATCH")
+        self.assertIn("id=eq.u1", seen["url"])
+        self.assertIn("status=eq.answered", seen["url"])
+        self.assertEqual(seen["prefer"], "return=representation")
+        self.assertEqual(seen["auth"], "Bearer k")
+
+    def test_cmux_commands(self):
+        calls = []
+        n.cmux_send("surface:3", "결재#7 ①", run=lambda cmd, **kw: calls.append(cmd))
+        self.assertEqual(calls, [
+            ["cmux", "send", "--surface", "surface:3", "--", "결재#7 ①"],
+            ["cmux", "send-key", "--surface", "surface:3", "Enter"],
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
