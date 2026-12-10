@@ -258,3 +258,27 @@
   border-radius: 999px;
   padding: 4px 12px;
 }
+.langSwitch {
+  display: flex;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.langOn,
+.langOff {
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.langOn {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.langOff {
+  color: var(--muted);
+}
