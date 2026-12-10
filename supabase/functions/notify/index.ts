@@ -1,4 +1,4 @@
-// 냥냥 notify: POST {decision_id, body?} (Authorization: Bearer <service role key>)
+// 냥냥 notify: POST {decision_id, body?, lang?: "en"|"ko"} (Authorization: Bearer <service role key>)
 // → push_subscriptions 전체에 웹 푸시. 만료된 구독(404/410)은 지운다.
 // secrets: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
 import webpush from "npm:web-push@3.6.7";
@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
   if (!key) return json(401, { error: "unauthorized" });
   if (!ensureVapid()) return json(500, { error: "VAPID secrets not set" });
 
-  let input: { decision_id?: string; body?: string };
+  let input: { decision_id?: string; body?: string; lang?: string };
   try {
     input = await req.json();
   } catch {
@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
   if (sErr) return json(500, { error: sErr.message });
 
   const payload = JSON.stringify({
-    title: "🐱 냥냥이 보고합니다.",
+    title: input.lang === "en" ? "🐱 NangNang has a decision for you" : "🐱 냥냥이 보고합니다.",
     body: input.body ?? decision.title ?? "",
     url: `/?id=${decision.id}`,
   });
