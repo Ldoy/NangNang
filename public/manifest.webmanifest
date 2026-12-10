@@ -1,0 +1,13 @@
+{
+  "name": "냥냥",
+  "short_name": "냥냥",
+  "description": "사람이 정해야 할 때만 고양이가 보고합니다.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff4e6",
+  "theme_color": "#fff4e6",
+  "lang": "ko",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
