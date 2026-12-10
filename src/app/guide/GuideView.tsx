@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import Link from "next/link";
 import styles from "./guide.module.css";
 import { CONTENT, type Lang } from "./content";
@@ -7,31 +8,29 @@ export function guideMetadata(lang: Lang): Metadata {
   return { title: CONTENT[lang].metaTitle, description: CONTENT[lang].sub };
 }
 
-/** 데모 영상 주소. YouTube 주소(embed)나 mp4 경로 하나만 넣으면 됨. 비어 있으면 자리 표시 */
-const DEMO_VIDEO_URL = "";
 const GITHUB_URL = "https://github.com/Ldoy/NangNang";
 
-function DemoVideo({ soon }: { soon: string }) {
-  if (!DEMO_VIDEO_URL) {
-    return (
-      <div className={styles.videoSlot} aria-label="데모 영상 자리">
-        <span aria-hidden>🎬</span>
-        <p>{soon}</p>
-      </div>
-    );
-  }
-  if (/youtube\.com|youtu\.be/.test(DEMO_VIDEO_URL)) {
-    return (
-      <iframe
-        className={styles.video}
-        src={DEMO_VIDEO_URL}
-        title="NangNang demo"
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-        allowFullScreen
-      />
-    );
-  }
-  return <video className={styles.video} src={DEMO_VIDEO_URL} controls playsInline />;
+/** 데모 캡처 4컷(public/demo). 순서는 CONTENT[lang].shots와 같음 */
+const DEMO_SHOTS = [
+  { src: "/demo/1-card.png", w: 566, h: 1258 },
+  { src: "/demo/2-chosen.png", w: 572, h: 1134 },
+  { src: "/demo/3-mac-resume.png", w: 944, h: 332 },
+  { src: "/demo/4-done.png", w: 598, h: 1298 },
+];
+
+function DemoShots({ title, captions }: { title: string; captions: readonly string[] }) {
+  return (
+    <ol className={styles.shots} aria-label={title}>
+      {DEMO_SHOTS.map((s, i) => (
+        <li key={s.src} className={styles.shot}>
+          <div className={styles.shotFrame}>
+            <Image src={s.src} alt={captions[i]} width={s.w} height={s.h} className={styles.shotImg} />
+          </div>
+          <p className={styles.shotCaption}>{captions[i]}</p>
+        </li>
+      ))}
+    </ol>
+  );
 }
 
 export function GuideView({ lang }: { lang: Lang }) {
@@ -69,7 +68,7 @@ export function GuideView({ lang }: { lang: Lang }) {
         <p className={styles.heroLead}>{t.lead}</p>
         <p className={styles.heroSub}>{t.sub}</p>
         <p className={styles.badge}>{t.badge}</p>
-        <DemoVideo soon={t.videoSoon} />
+        <DemoShots title={t.shotsTitle} captions={t.shots} />
       </section>
 
       <section className={styles.section}>
