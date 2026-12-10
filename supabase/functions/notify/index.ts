@@ -7,11 +7,16 @@ import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-webpush.setVapidDetails(
-  Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
-  Deno.env.get("VAPID_PUBLIC_KEY")!,
-  Deno.env.get("VAPID_PRIVATE_KEY")!,
-);
+let vapidReady = false;
+function ensureVapid(): boolean {
+  if (vapidReady) return true;
+  const pub = Deno.env.get("VAPID_PUBLIC_KEY");
+  const priv = Deno.env.get("VAPID_PRIVATE_KEY");
+  if (!pub || !priv) return false;
+  webpush.setVapidDetails(Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com", pub, priv);
+  vapidReady = true;
+  return true;
+}
 
 const json = (status: number, data: unknown) =>
   new Response(JSON.stringify(data), {
@@ -28,6 +33,7 @@ function isServiceRole(req: Request): boolean {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json(405, { error: "method not allowed" });
   if (!isServiceRole(req)) return json(401, { error: "unauthorized" });
+  if (!ensureVapid()) return json(500, { error: "VAPID secrets not set" });
 
   let input: { decision_id?: string; body?: string };
   try {
