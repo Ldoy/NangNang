@@ -49,6 +49,7 @@ class FakeApi:
         self.notified.append(did)
         self.bodies = getattr(self, "bodies", []) + [body_text]
         self.langs = getattr(self, "langs", []) + [lang]
+        return {"status": 200, "sent": getattr(self, "sent_count", 1)}
 
     def answered(self, head=None):
         return [dict(r) for r in self.rows if r["status"] == "answered" and (not head or r["head"] == head)]
@@ -141,7 +142,7 @@ class ReportTest(unittest.TestCase):
         n.cmd_report(self.api, self.tmp.name, 7, out=msgs.append)
         self.assertEqual(len(self.api.rows), 1)
         self.assertEqual(self.api.notified, ["id0"])
-        self.assertIn("건너뜀", msgs[1])
+        self.assertIn("건너뜀", msgs[-1])
 
     def test_english_report_sends_lang_and_no_lang_column(self):
         with open(self.tmp.name, "w", encoding="utf-8") as f:
@@ -150,6 +151,17 @@ class ReportTest(unittest.TestCase):
         n.cmd_report(self.api, self.tmp.name, 5, head="Z", force=True, out=lambda *_: None)
         self.assertEqual(self.api.langs, ["en", "en"])
         self.assertNotIn("lang", self.api.rows[0])
+
+    def test_report_prints_notify_status_and_warns_when_no_subscription(self):
+        msgs = []
+        n.cmd_report(self.api, self.tmp.name, 7, out=msgs.append)
+        self.assertIn("notify 200 · sent 1", msgs)
+        self.assertFalse(any("⚠" in m for m in msgs))
+        self.api.sent_count = 0
+        msgs.clear()
+        n.cmd_result(self.api, 7, "끝", head="N", out=msgs.append)
+        self.assertIn("notify 200 · sent 0", msgs)
+        self.assertIn("⚠ 폰 알림 등록 없음(push_subscriptions 0)", msgs)
 
     def test_korean_report_omits_lang(self):
         n.cmd_report(self.api, self.tmp.name, 7, out=lambda *_: None)
