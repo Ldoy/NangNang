@@ -29,3 +29,24 @@ export function makeFakeDecisions(lang: Lang = "ko"): Decision[] {
     },
   ];
 }
+
+const FAKE_RESULT: Record<Lang, string> = {
+  ko: "가짜 모드: 헤드가 이어서 진행했어요.",
+  en: "Fake mode: the head session carried on.",
+};
+
+/** 가짜 결정의 글자만 지금 언어로 바꿈(상태·고른 답은 그대로). 언어를 바꾸면 예시도 바뀜 */
+export function localizeFake(d: Decision, lang: Lang): Decision {
+  const src = makeFakeDecisions(lang).find((x) => x.id === d.id);
+  if (!src) return d;
+  return {
+    ...d,
+    title: src.title,
+    kind: src.kind,
+    reason: src.reason,
+    tried: src.tried,
+    why: src.why,
+    options: src.options,
+    result: d.result ? FAKE_RESULT[lang] : d.result,
+  };
+}

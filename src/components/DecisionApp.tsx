@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import styles from "@/app/page.module.css";
 import { isFakeMode, supabase } from "@/lib/supabase";
-import { makeFakeDecisions } from "@/lib/fake";
+import { localizeFake, makeFakeDecisions } from "@/lib/fake";
 import type { Decision, DecisionStatus } from "@/lib/types";
 import { PinGate, clearPin, pinStore } from "./PinGate";
 import { PushButton } from "./PushButton";
@@ -74,18 +74,23 @@ export function DecisionApp() {
     };
   }, [pin]);
 
+  const shown = useMemo(
+    () => (isFakeMode ? decisions.map((d) => localizeFake(d, lang)) : decisions),
+    [decisions, lang],
+  );
+
   const pending = useMemo(
-    () => decisions.filter((d) => d.status === "pending" && !skipped.includes(d.id)),
-    [decisions, skipped],
+    () => shown.filter((d) => d.status === "pending" && !skipped.includes(d.id)),
+    [shown, skipped],
   );
 
   const current = useMemo(() => {
     if (selectedId) {
-      const d = decisions.find((x) => x.id === selectedId);
+      const d = shown.find((x) => x.id === selectedId);
       if (d) return d;
     }
-    return pending[pending.length - 1] ?? decisions[0] ?? null; // 오래된 대기부터
-  }, [decisions, pending, selectedId]);
+    return pending[pending.length - 1] ?? shown[0] ?? null; // 오래된 대기부터
+  }, [shown, pending, selectedId]);
 
   // 고른 게 없으면 추천 선택지가 기본
   const rec = current?.options?.find((o) => o.recommended) ?? current?.options?.[0];
