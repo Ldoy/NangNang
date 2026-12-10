@@ -141,7 +141,8 @@ def parse_block(text, no):
         "tried": None,
         "why": f"{'Undo' if en else '되돌리기'}: {why}" if why else None,
         "options": options,
-        "lang": "en" if en else None,  # DB 칸 아님 — notify에만 씀
+        # DB 칸 아님 — notify에만 씀. 머리가 Decision#이거나 제목에 한글이 없으면 영어
+        "lang": "en" if en else guess_lang(title),
     }
 
 

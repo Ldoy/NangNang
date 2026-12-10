@@ -108,6 +108,10 @@ class ParseTest(unittest.TestCase):
         self.assertEqual([(o["label"], o["recommended"]) for o in b["options"]],
                          [("Merge", True), ("Hold", False)])
 
+    def test_korean_labels_english_title_is_en(self):
+        b = n.parse_block("- (헤드 N) 결재#34: Ship v0.2\n  종류: 운영 배포·릴리스\n  선택지: ① Merge (추천) ② Hold\n", 34)
+        self.assertEqual(b["lang"], "en")
+
     def test_korean_block_has_no_lang(self):
         self.assertIsNone(n.parse_block(NOTES, 7)["lang"])
 
