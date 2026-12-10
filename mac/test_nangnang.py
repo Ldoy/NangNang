@@ -85,6 +85,11 @@ class ParseTest(unittest.TestCase):
         b = n.parse_block("- (헤드 B) 결재#3: 머지\n  선택지: ① 함 (추천) ② 안 함\n", 3)
         self.assertEqual(b["head"], "B")
 
+    def test_reason_mentions_other_decision(self):
+        b = n.parse_block("- (헤드 N) 결재#10: 릴리스\n  선택지: ① 함 (추천) ② 보류\n  근거: 결재#2 ① 사례\n  되돌리기: 가능\n", 10)
+        self.assertEqual(b["reason"], "결재#2 ① 사례")
+        self.assertEqual(b["why"], "되돌리기: 가능")
+
     def test_missing(self):
         with self.assertRaises(n.ParseError):
             n.parse_block(NOTES, 99)
