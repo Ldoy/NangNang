@@ -1,3 +1,5 @@
+/* eslint-disable */
+// @ts-nocheck — Deno 런타임 파일. Next.js 타입 검사(tsconfig)에서 제외 (defer: tsconfig exclude에 supabase 추가)
 // 냥냥 notify: POST {decision_id, body?} (Authorization: Bearer <service role key>)
 // → push_subscriptions 전체에 웹 푸시. 만료된 구독(404/410)은 지운다.
 // secrets: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
