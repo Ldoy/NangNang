@@ -1,3 +1,5 @@
+English: [README.en.md](README.en.md)
+
 # 냥냥 (NangNang)
 
 > 🐱 냥냥이 보고합니다.
