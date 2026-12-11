@@ -91,10 +91,17 @@ Deno.serve(async (req) => {
   const { data: subs, error: sErr } = await subsQuery;
   if (sErr) return json(500, { error: sErr.message });
 
+  // 알림을 누르면 그 공간 링크로: /s/<token>?id=<결재 id>. 공간을 못 찾으면 옛 링크
+  let url = `/?id=${decision.id}`;
+  if (spaceId) {
+    const { data: space } = await db.from("spaces").select("token").eq("id", spaceId).maybeSingle();
+    if (space?.token) url = `/s/${encodeURIComponent(space.token)}?id=${decision.id}`;
+  }
+
   const payload = JSON.stringify({
     title: input.lang === "en" ? "🐱 NangNang has a decision for you" : "🐱 냥냥이 보고합니다.",
     body: input.body ?? decision.title ?? "",
-    url: `/?id=${decision.id}`,
+    url,
   });
 
   let sent = 0;
