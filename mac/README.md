@@ -37,6 +37,9 @@ NANGNANG_HEAD=N             # 선택
 | `report <notes> <번호> [--head N]` | 결재 블록 하나를 폰 카드로 보냄 |
 | `watch [--head N] [--follow <notes>]` | 폰 답을 헤드 창에 입력, 60초마다 세션 신호, `--follow`면 자동 report도 |
 | `follow --notes <notes> [--head N] [--all-open]` | `## 결재 대기`에서 새 블록만 자동 report(30초마다) |
+| `start --notes <notes> [--head N] [--all-open]` | `watch --follow`를 백그라운드로 띄움(이미 돌면 알림) |
+| `stop [--head N]` | start로 띄운 watch 끄기 |
+| `status` | start로 띄운 watch의 head·pid·로그 마지막 줄 |
 | `init --pin 1234` 또는 `init --auto` | 개인 공간을 만들고 링크·PIN을 한 번 보여 줌, `mac/.env`에 공간 id·토큰 기록 |
 | `register --project <이름> --desc '<한 줄>'` | 세션 등록 |
 | `result <번호> '<한 줄>'` | 결재 끝, 결과 한 줄 푸시 |
@@ -51,8 +54,19 @@ NANGNANG_HEAD=N             # 선택
 
 - 기본: `→ 보류:` 줄이 있고 `→ 결정:`·`→ 처리:`가 없는 블록 — 자동사냥이 사람에게 넘긴 것
 - `--all-open`: `→ 결정:`·`→ 처리:`가 없는 블록 전부
-- 보낸 번호는 `mac/.nangnang-state.json`(git 제외)에 적어 두 번 보내지 않습니다. 같은 헤드·번호가 DB에 이미 있어도 건너뜁니다.
+- 보낸 번호는 상태 파일에 적어 두 번 보내지 않습니다: 옛 `mac/.nangnang-state.json`이 있으면 그것, 없으면 `~/.config/nangnang/state-<head>.json`. 같은 헤드·번호가 DB에 이미 있어도 건너뜁니다.
 - 첫 실행 때 이미 결정된 옛 블록은 보낸 것으로 표시합니다.
+
+## 백그라운드로 켜 두기 (start)
+
+```bash
+nangnang start --notes ~/path/head-N-notes.md --head N   # pid·로그: ~/.config/nangnang/N.pid · N.log
+nangnang status
+nangnang stop --head N
+```
+
+- `stop`은 pid 파일의 프로세스가 `nangnang.py watch`일 때만 끕니다(pid 재사용으로 다른 프로세스를 끄지 않음).
+- 맥을 켤 때 자동으로 띄우려면 직접 등록하세요(이 CLI는 설치하지 않습니다). 예: 로그인 항목에 위 `start` 한 줄을 넣은 셸 스크립트, 또는 `~/Library/LaunchAgents`에 plist를 직접 만들기.
 
 ## 테스트
 
