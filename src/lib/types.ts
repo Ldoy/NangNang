@@ -23,3 +23,15 @@ export type Decision = {
   result: string | null;
   created_at: string;
 };
+
+/** 계약 v1.1 sessions (원격에 없으면 조회 실패 → 생략) */
+export type SessionState = "working" | "waiting" | "idle";
+
+export type Session = {
+  head: string;
+  project: string | null;
+  description: string | null;
+  state: SessionState;
+  last_seen: string;
+  created_at?: string;
+};
