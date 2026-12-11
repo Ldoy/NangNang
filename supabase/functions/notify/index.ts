@@ -1,5 +1,6 @@
 // 냥냥 notify: POST {decision_id, body?, lang?: "en"|"ko"} (Authorization: Bearer <service role key>)
-// → push_subscriptions 전체에 웹 푸시. 만료된 구독(404/410)은 지운다.
+// → 그 결재와 같은 공간(space_id)의 구독에만 웹 푸시. 만료된 구독(404/410)은 지운다.
+//   space_id가 null인 결재·구독은 기본 공간(가장 먼저 만든 공간) 것으로 본다.
 // secrets: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -63,15 +64,31 @@ Deno.serve(async (req) => {
 
   const { data: decision, error: dErr } = await db
     .from("decisions")
-    .select("id, title")
+    .select("id, title, space_id")
     .eq("id", input.decision_id)
     .maybeSingle();
   if (dErr) return json(500, { error: dErr.message });
   if (!decision) return json(404, { error: "decision not found" });
 
-  const { data: subs, error: sErr } = await db
-    .from("push_subscriptions")
-    .select("id, endpoint, p256dh, auth");
+  const { data: defSpace, error: spErr } = await db
+    .from("spaces")
+    .select("id")
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (spErr) return json(500, { error: spErr.message });
+  const spaceId: string | null = decision.space_id ?? defSpace?.id ?? null;
+  const isDefault = !spaceId || spaceId === defSpace?.id;
+
+  let subsQuery = db.from("push_subscriptions").select("id, endpoint, p256dh, auth");
+  if (spaceId) {
+    subsQuery = isDefault
+      ? subsQuery.or(`space_id.eq.${spaceId},space_id.is.null`)
+      : subsQuery.eq("space_id", spaceId);
+  } else {
+    subsQuery = subsQuery.is("space_id", null);
+  }
+  const { data: subs, error: sErr } = await subsQuery;
   if (sErr) return json(500, { error: sErr.message });
 
   const payload = JSON.stringify({
