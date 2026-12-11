@@ -1,3 +1,4 @@
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 import { makeFakeDecisions, makeFakeSessions } from "./fake";
 import type { Lang } from "./i18n";
@@ -8,7 +9,8 @@ import type { Decision, Session } from "./types";
  *   get_space_feed(p_token, p_pin) → jsonb { space_id, sessions(head 순), decisions(최근 200개, 최신 먼저) }
  *   answer_decision(p_token, p_id, p_choice, p_pin) → decisions 행 (이름 인자라 옛 3인자 판과 안 겹침)
  *   save_push_subscription(p_token, p_endpoint, p_p256dh, p_auth, p_pin) → void (같은 endpoint면 이 공간으로 옮김)
- *   (0009, N2 진행 중) get_space_feed에 channel(문자열)이 오면 Realtime broadcast 'space:<channel>'의 'changed' 신호로 다시 읽음
+ *   (0009) get_space_feed에 channel(문자열)이 오면 Realtime broadcast 'space:<channel>'의 'changed' 신호로 다시 읽음
+ *   (0013) join_space_channel(p_token, p_pin) → text 채널 이름 (authenticated만, 익명 로그인 필요) — 비공개 채널용
  * 오류: 틀린 PIN·모르는 토큰 → 'invalid pin', 제한 → 'too many attempts', 다른 공간 결재 → 'decision not found'
  */
 export type SpaceFeed = { space_id?: string; channel?: string; sessions: Session[]; decisions: Decision[] };
@@ -40,9 +42,17 @@ export async function getSpaceFeed(token: string, pin: string, opts: { demo: boo
 /**
  * 공간 신호 구독: 'space:<channel>'의 broadcast 'changed'마다 onChanged.
  * onLive(true) = 구독됨, onLive(false) = 실패·끊김(부른 쪽이 빠른 폴링으로 돌아감). 돌려준 함수로 해제.
+ *
+ * 비공개 채널(0013, docs/security/realtime-channel.md 안 B)을 먼저 시도한다:
+ *   1. 세션이 없으면 익명 로그인(signInAnonymously)
+ *   2. join_space_channel(p_token, p_pin) → 채널 이름(이 사용자를 공간 멤버로 등록)
+ *   3. 'space:<이름>'을 private 채널로 구독
+ * 1·2가 실패하면(익명 로그인 꺼짐, 0013 미적용, 틀린 PIN 등) get_space_feed가 준 channel을 공개 채널로 구독(옛 방식).
  */
 export function subscribeSpace(
-  channel: string,
+  token: string,
+  pin: string,
+  feedChannel: string,
   onChanged: () => void,
   onLive: (live: boolean) => void,
   opts: { demo: boolean },
@@ -53,16 +63,46 @@ export function subscribeSpace(
     return () => window.removeEventListener(DEMO_SIGNAL_EVENT, onChanged);
   }
   const client = supabase;
-  const ch = client
-    .channel(`space:${channel}`)
-    .on("broadcast", { event: "changed" }, () => onChanged())
-    .subscribe((status) => {
-      if (status === "SUBSCRIBED") onLive(true);
-      else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") onLive(false);
-    });
-  return () => {
-    client.removeChannel(ch);
+  let stopped = false;
+  let ch: RealtimeChannel | null = null;
+
+  const listen = (name: string, isPrivate: boolean) => {
+    ch = client
+      .channel(`space:${name}`, isPrivate ? { config: { private: true } } : undefined)
+      .on("broadcast", { event: "changed" }, () => onChanged())
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") onLive(true);
+        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") onLive(false);
+      });
   };
+
+  joinPrivateChannel(client, token, pin).then((name) => {
+    if (stopped) return;
+    if (name) listen(name, true);
+    else listen(feedChannel, false);
+  });
+
+  return () => {
+    stopped = true;
+    if (ch) client.removeChannel(ch);
+  };
+}
+
+/** 익명 로그인 + join_space_channel. 어느 단계든 실패하면 null(부른 쪽이 공개 채널로) */
+async function joinPrivateChannel(client: SupabaseClient, token: string, pin: string): Promise<string | null> {
+  try {
+    const { data: got } = await client.auth.getSession();
+    if (!got.session) {
+      const { error } = await client.auth.signInAnonymously();
+      if (error) return null;
+    }
+    const { data, error } = await client.rpc("join_space_channel", { p_token: token, p_pin: pin });
+    if (error || typeof data !== "string" || !data) return null;
+    await client.realtime.setAuth(); // private 채널은 사용자 JWT로 붙어야 정책(멤버 확인)을 통과
+    return data;
+  } catch {
+    return null;
+  }
 }
 
 export async function answerSpaceDecision(
