@@ -8,7 +8,7 @@ import { useT } from "@/lib/i18n";
 const TOKEN = /^[A-Za-z0-9_-]+$/;
 
 /** 붙여넣은 링크(…/s/<토큰>…)나 토큰만 → 토큰. 알아볼 수 없으면 null */
-export function tokenFromInput(input: string): string | null {
+function tokenFromInput(input: string): string | null {
   const v = input.trim();
   if (!v) return null;
   const m = v.match(/\/s\/([^/?#\s]+)/);

@@ -8,19 +8,61 @@ import type { Decision, Session } from "./types";
  *   get_space_feed(p_token, p_pin) → jsonb { space_id, sessions(head 순), decisions(최근 200개, 최신 먼저) }
  *   answer_decision(p_token, p_id, p_choice, p_pin) → decisions 행 (이름 인자라 옛 3인자 판과 안 겹침)
  *   save_push_subscription(p_token, p_endpoint, p_p256dh, p_auth, p_pin) → void (같은 endpoint면 이 공간으로 옮김)
+ *   (0009, N2 진행 중) get_space_feed에 channel(문자열)이 오면 Realtime broadcast 'space:<channel>'의 'changed' 신호로 다시 읽음
  * 오류: 틀린 PIN·모르는 토큰 → 'invalid pin', 제한 → 'too many attempts', 다른 공간 결재 → 'decision not found'
  */
-export type SpaceFeed = { space_id?: string; sessions: Session[]; decisions: Decision[] };
+export type SpaceFeed = { space_id?: string; channel?: string; sessions: Session[]; decisions: Decision[] };
+
+/** ?demo·가짜 모드의 채널. 신호는 window 이벤트로 흉내 낸다(확인용) */
+export const DEMO_CHANNEL = "demo";
+export const DEMO_SIGNAL_EVENT = "nangnang:demo-signal";
 
 export async function getSpaceFeed(token: string, pin: string, opts: { demo: boolean; lang: Lang }): Promise<SpaceFeed> {
   if (opts.demo || !supabase) {
     const now = Date.now();
-    return { sessions: makeFakeSessions(opts.lang, 3, now), decisions: makeFakeDecisions(opts.lang, 3, now) };
+    return {
+      channel: DEMO_CHANNEL,
+      sessions: makeFakeSessions(opts.lang, 3, now),
+      decisions: makeFakeDecisions(opts.lang, 3, now),
+    };
   }
   const { data, error } = await supabase.rpc("get_space_feed", { p_token: token, p_pin: pin });
   if (error) throw new Error(error.message);
   const feed = (data ?? {}) as Partial<SpaceFeed>;
-  return { space_id: feed.space_id, sessions: feed.sessions ?? [], decisions: feed.decisions ?? [] };
+  return {
+    space_id: feed.space_id,
+    channel: typeof feed.channel === "string" && feed.channel ? feed.channel : undefined,
+    sessions: feed.sessions ?? [],
+    decisions: feed.decisions ?? [],
+  };
+}
+
+/**
+ * 공간 신호 구독: 'space:<channel>'의 broadcast 'changed'마다 onChanged.
+ * onLive(true) = 구독됨, onLive(false) = 실패·끊김(부른 쪽이 빠른 폴링으로 돌아감). 돌려준 함수로 해제.
+ */
+export function subscribeSpace(
+  channel: string,
+  onChanged: () => void,
+  onLive: (live: boolean) => void,
+  opts: { demo: boolean },
+): () => void {
+  if (opts.demo || !supabase) {
+    window.addEventListener(DEMO_SIGNAL_EVENT, onChanged);
+    onLive(true);
+    return () => window.removeEventListener(DEMO_SIGNAL_EVENT, onChanged);
+  }
+  const client = supabase;
+  const ch = client
+    .channel(`space:${channel}`)
+    .on("broadcast", { event: "changed" }, () => onChanged())
+    .subscribe((status) => {
+      if (status === "SUBSCRIBED") onLive(true);
+      else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") onLive(false);
+    });
+  return () => {
+    client.removeChannel(ch);
+  };
 }
 
 export async function answerSpaceDecision(
