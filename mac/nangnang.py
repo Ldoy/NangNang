@@ -29,6 +29,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
 
   python3 mac/nangnang.py init [--pin 1234 | --auto] [--force]
       개인 공간을 만든다: service role로 RPC create_space(p_pin) → {id, token}.
+      service 키가 없고 NANGNANG_ANON_KEY만 있으면(호스팅판) anon으로 create_space_public(p_pin)
+      → {id, token, mac_key}. 'too many spaces'면 한 줄 안내.
       링크 <NANGNANG_SITE_URL>/s/<token>과 PIN을 한 번만 보여 주고, mac/.env에
       NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN(+ 응답에 mac_key가 있으면 NANGNANG_SPACE_KEY)을 적는다
       (다른 줄은 그대로). PIN은 저장하지 않고, 공간 키는 .env에만 적고 화면에 내지 않는다.
@@ -235,13 +237,19 @@ class Api:
             params = dict(params, space_id=f"eq.{self.space_id}")
         return urllib.parse.urlencode(params)
 
+    # init이 부를 RPC: service role이면 create_space, 호스팅판(anon)이면 create_space_public
+    init_rpc = "create_space"
+
     def create_space(self, pin):
-        """RPC create_space(p_pin) → {id, token}."""
-        res = self.request("POST", "/rest/v1/rpc/create_space", {"p_pin": pin})
+        """RPC <init_rpc>(p_pin) → {id, token[, mac_key]}."""
+        name = self.init_rpc
+        res = self.request("POST", f"/rest/v1/rpc/{name}", {"p_pin": pin})
         if isinstance(res, list):
             res = res[0] if res else None
         if not isinstance(res, dict) or not res.get("id") or not res.get("token"):
-            raise RuntimeError(f"create_space 응답이 이상합니다: {res!r}"[:200])
+            raise RuntimeError(f"{name} 응답이 이상합니다: {res!r}"[:200])
+        if name == "create_space_public" and not res.get("mac_key"):
+            raise RuntimeError(f"{name} 응답에 mac_key가 없습니다(anon으로는 공간 키 없이 쓸 수 없음)")
         return res
 
     def request(self, method, path, body=None, prefer=None, extra_headers=None):
@@ -371,6 +379,17 @@ class KeyApi(Api):
         if not rows:
             return []
         return self.set_result(rows[0]["id"], {"status": "done", "result": result})
+
+
+def init_api(environ=None, opener=None):
+    """init용: service 키가 있으면 create_space, 없고 anon 키만 있으면 호스팅판 create_space_public."""
+    environ = os.environ if environ is None else environ
+    url = environ.get("NANGNANG_SUPABASE_URL")
+    if not environ.get("NANGNANG_SERVICE_KEY") and environ.get("NANGNANG_ANON_KEY"):
+        api = Api(url, environ["NANGNANG_ANON_KEY"], opener)
+        api.init_rpc = "create_space_public"
+        return api
+    return Api(url, environ.get("NANGNANG_SERVICE_KEY"), opener)
 
 
 def make_api(environ=None, opener=None):
@@ -694,11 +713,15 @@ def cmd_init(api, pin=None, auto=False, force=False, env_path=None, environ=None
         pin = make_pin()
     if not pin or not re.fullmatch(r"\d{4,12}", pin):
         raise SystemExit("PIN은 숫자 4~12자리: --pin 1234 또는 --auto")
+    rpc = getattr(api, "init_rpc", "create_space")
     try:
         space = api.create_space(pin)
     except HttpError as e:
         if e.code == 404:
-            out("❌ 서버에 create_space 없음(RPC가 아직 배포되지 않았습니다)")
+            out(f"❌ 서버에 {rpc} 없음(RPC 아직 없음 — 배포되지 않았습니다)")
+            return None
+        if "too many spaces" in str(e).lower():
+            out("❌ 공간을 너무 많이 만들었습니다(too many spaces) — 잠시 뒤 다시 하거나 있는 공간을 쓰세요")
             return None
         raise
     os.makedirs(os.path.dirname(env_path), exist_ok=True)
@@ -919,8 +942,8 @@ def main(argv=None):
         cmd_status()
         return 0
 
-    if a.cmd == "init":  # create_space는 service role로만
-        api = Api(os.environ.get("NANGNANG_SUPABASE_URL"), os.environ.get("NANGNANG_SERVICE_KEY"))
+    if a.cmd == "init":
+        api = init_api()
     else:
         api = make_api()
     try:

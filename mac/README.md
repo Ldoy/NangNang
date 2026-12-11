@@ -46,7 +46,9 @@ NANGNANG_HEAD=N             # 선택
 
 ## 개인 공간 (init)
 
-- 서버 RPC `create_space(p_pin)`를 service role로 부릅니다. 없으면 `서버에 create_space 없음` 한 줄로 끝납니다.
+- `NANGNANG_SERVICE_KEY`가 있으면 서버 RPC `create_space(p_pin)`를 service role로 부릅니다.
+- **호스팅판:** service 키 없이 `NANGNANG_ANON_KEY`만 있으면 `create_space_public(p_pin)`을 anon으로 부르고, 받은 공간 키를 `NANGNANG_SPACE_KEY`로 `.env`에 적습니다(화면에 안 보임). 너무 많이 만들면 `too many spaces` 한 줄 안내.
+- RPC가 없으면 `서버에 … 없음` 한 줄로 끝납니다.
 - 링크 `<NANGNANG_SITE_URL>/s/<토큰>`(기본 `https://nangnang.vercel.app`)과 PIN은 **그때 한 번만** 보입니다. PIN은 어디에도 저장하지 않습니다.
 - 그 뒤로는 `NANGNANG_SPACE_ID`가 있으면 report·register·watch가 그 공간에만 씁니다.
 
