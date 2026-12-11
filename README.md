@@ -31,47 +31,76 @@ English: [README.en.md](README.en.md)
 맥 헤드 세션 ◀──watch── 답을 헤드 창에 입력 → 작업 재개 → 결과 한 줄이 폰으로
 ```
 
-## 설치
+## 쓰는 법 (v1)
 
-### 1. Supabase 준비
+### 1. 맥에 설치
 
 ```bash
-# Supabase CLI로 프로젝트 연결 후
-supabase link --project-ref <project-ref>
-supabase db push                      # supabase/migrations 적용 (테이블·RLS·RPC·Realtime)
+pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'
+nangnang --help
+```
 
-# 웹 푸시용 VAPID 키 만들기 (공개키는 웹 env에도 씀)
+python3 3.9 이상, 의존성 없음. 저장소에서 바로 `python3 mac/nangnang.py …`로 써도 됩니다.
+<!-- npx 한 줄 설치: N3 PR #41 머지 뒤 여기에 추가 -->
+
+### 2. 내 공간 만들기 (`nangnang init`)
+
+`~/.config/nangnang/.env`(또는 현재 폴더 `.env`, 저장소의 `mac/.env`)에 적습니다. 값은 커밋하지 마세요.
+
+```
+NANGNANG_SUPABASE_URL=https://<project>.supabase.co
+NANGNANG_SERVICE_KEY=…           # service role 키, 맥에만
+NANGNANG_HEAD_SURFACE=surface:1  # 답을 넣을 헤드 창(cmux surface)
+# NANGNANG_SITE_URL=…            # 웹을 직접 띄웠으면 그 주소(기본 https://nangnang.vercel.app)
+```
+
+```bash
+nangnang init --auto      # 6자리 PIN을 만들어 줌 (직접 정하려면 --pin 1234, 숫자 4~12자리)
+```
+
+개인 링크 `…/s/<토큰>`과 PIN은 **이때 한 번만** 보입니다. PIN은 어디에도 저장되지 않으니 따로 적어 두세요.
+`.env`에는 공간 id·토큰만 적힙니다. 이미 공간이 있으면 `--force` 없이는 새로 만들지 않습니다.
+
+### 3. 폰에서 링크 열기
+
+받은 링크를 폰에서 열고 PIN을 넣은 뒤 **🔔 알림 켜기**를 누릅니다(iPhone은 홈 화면에 추가한 뒤).
+PIN은 그 탭에만 남아서, 탭을 닫으면 다시 묻습니다.
+
+### 4. 맥에서 켜 두기
+
+```bash
+nangnang start --notes <헤드 결재 기록 파일> --head N   # watch --follow를 백그라운드로
+nangnang status                                          # head·pid·로그 마지막 줄
+nangnang stop --head N
+```
+
+- 결재 기록 파일의 `## 결재 대기`에서 사람에게 넘긴 블록(`→ 보류:`)을 폰 카드로 보내고, 폰에서 고른 답을 헤드 창에 넣습니다.
+  열린 결재를 전부 보내려면 `--all-open`.
+- pid·로그는 `~/.config/nangnang/<head>.pid`·`<head>.log`. 그 밖 명령(`report`·`watch`·`follow`·`result`·`register`)은 [mac/README.md](mac/README.md).
+
+### 5. 직접 띄우기 (내 Supabase·Vercel)
+
+```bash
+# Supabase: supabase/migrations 를 0001부터 순서대로 적용
+supabase link --project-ref <project-ref>
+supabase db push
+
+# 웹 푸시 키(공개키는 웹 env에도 씀) → notify 함수 secret·배포
 npx web-push generate-vapid-keys
 supabase secrets set VAPID_PUBLIC_KEY=<공개키> VAPID_PRIVATE_KEY=<개인키> VAPID_SUBJECT=mailto:<메일>
 supabase functions deploy notify
 ```
 
-PIN은 SQL 편집기에서 한 번 넣습니다(해시로 저장, 저장소에 넣지 마세요).
+Vercel 환경 변수 3개(로컬은 `.env.example`을 `.env.local`로 복사해 같은 값):
 
-```sql
-insert into public.app_pin (pin) values (extensions.crypt('<PIN>', extensions.gen_salt('bf')));
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=
 ```
 
-### 2. 웹 (폰)
-
-```bash
-cp .env.example .env.local   # NEXT_PUBLIC_SUPABASE_URL / ANON_KEY / VAPID_PUBLIC_KEY 채우기
-npm ci
-npm run dev
-```
-
-폰에서 사이트를 홈 화면에 추가 → PIN 한 번 입력 → ‘알림 켜기’.
-
-### 3. 맥
-
-```bash
-# mac/.env 에 NANGNANG_SUPABASE_URL, NANGNANG_SERVICE_KEY, NANGNANG_HEAD_SURFACE (git 제외)
-python3 mac/nangnang.py report <notes파일> <결재번호>
-python3 mac/nangnang.py watch
-python3 mac/nangnang.py result <결재번호> '<한 줄>'
-```
-
-배포는 Vercel에 같은 `NEXT_PUBLIC_*` 3개를 환경 변수로 넣고 `vercel deploy`.
+그 뒤 맥 `.env`의 `NANGNANG_SITE_URL`을 내 사이트 주소로 두고 2단계부터 합니다.
+로컬에서 웹만 보려면 `npm ci && npm run dev` → `/s/<토큰>?demo`(가짜 데이터).
 
 ## 구성
 
@@ -84,5 +113,5 @@ python3 mac/nangnang.py result <결재번호> '<한 줄>'
 
 **Build a seamless workflow.** When you run several AI coding sessions, NangNang pings your phone only when a human
 decision is needed. Pick an option on the card and the answer is typed straight into the original Mac session, so the
-work resumes. Setup: apply `supabase/migrations`, set VAPID secrets and deploy the `notify` function, insert a hashed PIN,
-fill `.env.local` (web) and `mac/.env` (Mac), then run `python3 mac/nangnang.py watch`.
+work resumes. Setup: `pipx install` the Mac CLI, `nangnang init` for your personal link and PIN, open the link on your
+phone and turn on notifications, then `nangnang start --notes <notes> --head N`. Full steps: [README.en.md](README.en.md).

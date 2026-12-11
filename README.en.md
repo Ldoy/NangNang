@@ -32,47 +32,76 @@ Mac head session ──report──▶ Supabase (decisions · Edge Function noti
 Mac head session ◀──watch── answer typed into the head window → work resumes → one-line result back to the phone
 ```
 
-## Setup
+## How to use (v1)
 
-### 1. Supabase
+### 1. Install on your Mac
 
 ```bash
-# after installing the Supabase CLI
-supabase link --project-ref <project-ref>
-supabase db push                      # applies supabase/migrations (tables, RLS, RPC, Realtime)
+pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'
+nangnang --help
+```
 
-# VAPID keys for Web Push (the public key also goes into the web env)
+python3 3.9+, no dependencies. You can also run `python3 mac/nangnang.py …` straight from the repo.
+<!-- npx one-liner: add here after N3 PR #41 is merged -->
+
+### 2. Create your space (`nangnang init`)
+
+Put these in `~/.config/nangnang/.env` (or `.env` in the current folder, or `mac/.env` in the repo). Never commit the values.
+
+```
+NANGNANG_SUPABASE_URL=https://<project>.supabase.co
+NANGNANG_SERVICE_KEY=…           # service role key, Mac only
+NANGNANG_HEAD_SURFACE=surface:1  # head window that receives answers (cmux surface)
+# NANGNANG_SITE_URL=…            # your own site if you host the web (default https://nangnang.vercel.app)
+```
+
+```bash
+nangnang init --auto      # generates a 6-digit PIN (or pick one: --pin 1234, 4–12 digits)
+```
+
+Your personal link `…/s/<token>` and the PIN are shown **only this once**. The PIN is stored nowhere, so write it down.
+Only the space id and token go into `.env`. If a space already exists, `init` won't make a new one without `--force`.
+
+### 3. Open the link on your phone
+
+Open the link on your phone, enter the PIN, and tap **🔔 Turn on notifications** (on iPhone, add to Home Screen first).
+The PIN stays in that tab only; close the tab and it asks again.
+
+### 4. Keep it running on your Mac
+
+```bash
+nangnang start --notes <head decision notes file> --head N   # runs watch --follow in the background
+nangnang status                                              # head, pid, last log line
+nangnang stop --head N
+```
+
+- It sends blocks handed to a human (`→ 보류:`) under `## 결재 대기` in the notes file as phone cards, and types the answer you pick into the head window.
+  Use `--all-open` to send every open decision.
+- pid and log: `~/.config/nangnang/<head>.pid` · `<head>.log`. Other commands (`report`, `watch`, `follow`, `result`, `register`): [mac/README.md](mac/README.md).
+
+### 5. Host it yourself (your Supabase and Vercel)
+
+```bash
+# Supabase: apply supabase/migrations in order, starting from 0001
+supabase link --project-ref <project-ref>
+supabase db push
+
+# Web Push keys (the public key also goes into the web env) → notify secrets and deploy
 npx web-push generate-vapid-keys
 supabase secrets set VAPID_PUBLIC_KEY=<public-key> VAPID_PRIVATE_KEY=<private-key> VAPID_SUBJECT=mailto:<email>
 supabase functions deploy notify
 ```
 
-Insert the PIN once in the SQL editor (stored as a hash; never commit it).
+Three Vercel environment variables (locally, copy `.env.example` to `.env.local` with the same values):
 
-```sql
-insert into public.app_pin (pin) values (extensions.crypt('<PIN>', extensions.gen_salt('bf')));
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=
 ```
 
-### 2. Web (phone)
-
-```bash
-cp .env.example .env.local   # fill NEXT_PUBLIC_SUPABASE_URL / ANON_KEY / VAPID_PUBLIC_KEY
-npm ci
-npm run dev
-```
-
-On your phone: add the site to the home screen → enter the PIN once → tap “Enable notifications”.
-
-### 3. Mac
-
-```bash
-# put NANGNANG_SUPABASE_URL, NANGNANG_SERVICE_KEY, NANGNANG_HEAD_SURFACE in mac/.env (git-ignored)
-python3 mac/nangnang.py report <notes-file> <decision-no>
-python3 mac/nangnang.py watch
-python3 mac/nangnang.py result <decision-no> '<one line>'
-```
-
-To deploy, add the same three `NEXT_PUBLIC_*` variables to Vercel and run `vercel deploy`.
+Then set `NANGNANG_SITE_URL` in the Mac `.env` to your site and start from step 2.
+To just look at the web locally: `npm ci && npm run dev` → `/s/<token>?demo` (fake data).
 
 ## Stack
 
