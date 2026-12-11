@@ -421,8 +421,38 @@ class FollowTest(unittest.TestCase):
             f.write(text)
 
     def follower(self, **kw):
+        kw.setdefault("include_existing", True)  # 옛 동작을 보는 테스트들
         return n.Follower(self.api, self.notes, "N", state_path=self.state, out=self.msgs.append,
                           clock=lambda: self.t[0], **kw)
+
+    def test_first_run_skips_existing_then_sends_new(self):
+        f = self.follower(include_existing=False)
+        self.assertEqual(f.tick(), [])
+        self.assertEqual(self.api.rows, [])
+        with open(self.state) as fp:
+            self.assertEqual(json.load(fp)[f"{os.path.abspath(self.notes)}|N"], [1, 2, 4])
+        self.write(FOLLOW_NOTES.replace("## 기록", """- [12-10 20:30] (헤드 N) 결재#5: 새 보류
+  선택지: ① 함 (추천) ② 안 함
+  → 보류: 운영 DB 직접 적용
+
+## 기록"""))
+        self.t[0] = 31
+        self.assertEqual(f.tick(), [5])
+        self.assertEqual([r["no"] for r in self.api.rows], [5])
+        # 재시작해도 옛 블록을 다시 보내지 않음
+        self.t[0] = 0
+        self.assertEqual(self.follower(include_existing=False).tick(), [])
+
+    def test_include_existing_sends_held_on_first_run(self):
+        self.assertEqual(self.follower(include_existing=True).tick(), [4])
+
+    def test_start_passes_include_existing(self):
+        env = {"XDG_CONFIG_HOME": os.path.join(self.dir, "cfg"), "NANGNANG_SUPABASE_URL": "https://x",
+               "NANGNANG_SERVICE_KEY": "k", "NANGNANG_HEAD_SURFACE": "s"}
+        cmds = []
+        n.cmd_start(self.notes, "N", environ=env, spawn=lambda c, **k: cmds.append(c) or FakeProc(1),
+                    alive=lambda p: False, out=self.msgs.append, include_existing=True)
+        self.assertIn("--include-existing", cmds[0])
 
     def test_scan_only_pending_section(self):
         blocks = n.scan_blocks(n.pending_section(FOLLOW_NOTES))
@@ -508,7 +538,7 @@ class FollowTest(unittest.TestCase):
         self.api.upsert_session = lambda row: None
         self.api.has_pending = lambda head: False
         n.cmd_watch(self.api, "s", head="N", once=True, out=self.msgs.append,
-                    follow=self.notes, state_path=self.state)
+                    follow=self.notes, state_path=self.state, include_existing=True)
         self.assertEqual([r["no"] for r in self.api.rows], [4])
 
 
