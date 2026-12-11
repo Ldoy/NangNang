@@ -1,0 +1,25 @@
+{
+  "name": "nangnang",
+  "version": "1.4.0",
+  "description": "냥냥 맥 CLI — 헤드 세션 결재를 폰 카드로 보내고, 폰에서 고른 답을 헤드 창에 넣습니다 (python3 래퍼)",
+  "type": "module",
+  "bin": {
+    "nangnang": "bin/nangnang.js"
+  },
+  "files": [
+    "bin",
+    "nangnang.py"
+  ],
+  "scripts": {
+    "prepack": "node -e \"require('fs').copyFileSync('../mac/nangnang.py', 'nangnang.py')\""
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ldoy/NangNang.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/Ldoy/NangNang"
+}
