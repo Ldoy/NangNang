@@ -337,7 +337,7 @@ class SessionTest(unittest.TestCase):
     def test_register_upsert_working(self):
         n.cmd_register(self.api(), "NangNang", "냥냥 v1", head="N", out=lambda *_: None)
         (method, path, q, prefer, body), = self.http.session_posts()
-        self.assertEqual((method, q.get("on_conflict")), ("POST", "head"))
+        self.assertEqual((method, q), ("POST", {}))  # on_conflict 없음 → PK로 병합
         self.assertIn("resolution=merge-duplicates", prefer)
         self.assertEqual({k: body[k] for k in ("head", "project", "description", "state")},
                          {"head": "N", "project": "NangNang", "description": "냥냥 v1", "state": "working"})
@@ -510,6 +510,105 @@ class FollowTest(unittest.TestCase):
         n.cmd_watch(self.api, "s", head="N", once=True, out=self.msgs.append,
                     follow=self.notes, state_path=self.state)
         self.assertEqual([r["no"] for r in self.api.rows], [4])
+
+
+class SpaceHttp(FakeHttp):
+    """create_space RPC와 decisions·sessions를 흉내."""
+
+    def __init__(self, rpc=True, **kw):
+        super().__init__(**kw)
+        self.rpc = rpc
+
+    def __call__(self, req, timeout):
+        import urllib.error
+        path = urllib.parse.urlsplit(req.full_url).path
+        if path == "/rest/v1/rpc/create_space":
+            self.calls.append(("POST", path, {}, None, json.loads(req.data)))
+            if not self.rpc:
+                raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, io.BytesIO(b'{"code":"PGRST202"}'))
+            return _Resp(json.dumps({"id": "sp-1", "token": "t" * 32}).encode())
+        if path == "/rest/v1/decisions" and req.get_method() == "POST":
+            body = json.loads(req.data)
+            self.calls.append(("POST", path, {}, None, body))
+            return _Resp(json.dumps([dict(body, id="d1")]).encode())
+        if path == "/functions/v1/notify":
+            self.calls.append(("POST", path, {}, None, json.loads(req.data)))
+            return _Resp(b'{"sent":1}')
+        return super().__call__(req, timeout)
+
+
+class InitTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.env = os.path.join(self.dir, ".env")
+        with open(self.env, "w") as f:
+            f.write("# 주석\nNANGNANG_SUPABASE_URL=https://x\nexport NANGNANG_SPACE_TOKEN=old\n")
+        self.msgs = []
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def run_init(self, http, environ=None, **kw):
+        api = n.Api("https://x.supabase.co", "k", opener=http)
+        environ = {} if environ is None else environ
+        return n.cmd_init(api, env_path=self.env, environ=environ, out=self.msgs.append, **kw), environ
+
+    def test_init_writes_env_and_prints_link_once(self):
+        http = SpaceHttp()
+        space, environ = self.run_init(http, pin="4321")
+        self.assertEqual(space["id"], "sp-1")
+        self.assertEqual(http.calls[0][4], {"p_pin": "4321"})
+        with open(self.env) as f:
+            text = f.read()
+        self.assertEqual(text, "# 주석\nNANGNANG_SUPABASE_URL=https://x\nNANGNANG_SPACE_TOKEN=" + "t" * 32
+                         + "\nNANGNANG_SPACE_ID=sp-1\n")
+        self.assertNotIn("4321", text)  # PIN은 파일에 안 씀
+        self.assertEqual(oct(os.stat(self.env).st_mode & 0o777), "0o600")
+        out = "\n".join(self.msgs)
+        self.assertEqual(out.count("https://nangnang.vercel.app/s/" + "t" * 32), 1)
+        self.assertEqual(out.count("4321"), 1)
+        self.assertEqual(environ["NANGNANG_SPACE_ID"], "sp-1")
+
+    def test_auto_pin_and_site_url(self):
+        http = SpaceHttp()
+        self.run_init(http, auto=True, environ={"NANGNANG_SITE_URL": "https://n.example/"})
+        pin = http.calls[0][4]["p_pin"]
+        self.assertRegex(pin, r"^\d{6}$")
+        self.assertTrue(any("https://n.example/s/" in m for m in self.msgs))
+
+    def test_missing_rpc_one_line(self):
+        space, _ = self.run_init(SpaceHttp(rpc=False), pin="1234")
+        self.assertIsNone(space)
+        self.assertEqual(self.msgs, ["❌ 서버에 create_space 없음(RPC가 아직 배포되지 않았습니다)"])
+        with open(self.env) as f:
+            self.assertNotIn("SPACE_ID", f.read())
+
+    def test_refuses_existing_space_and_bad_pin(self):
+        with self.assertRaises(SystemExit):
+            self.run_init(SpaceHttp(), pin="1234", environ={"NANGNANG_SPACE_ID": "old"})
+        with self.assertRaises(SystemExit):
+            self.run_init(SpaceHttp(), pin="12a")
+        space, _ = self.run_init(SpaceHttp(), pin="1234", force=True, environ={"NANGNANG_SPACE_ID": "old"})
+        self.assertEqual(space["id"], "sp-1")
+
+    def test_space_id_on_report_and_sessions(self):
+        http = SpaceHttp()
+        api = n.Api("https://x.supabase.co", "k", opener=http)
+        api.space_id = "sp-1"
+        n.report_text(api, NOTES, 7, out=lambda *_: None)
+        n.cmd_register(api, "P", "d", head="N", out=lambda *_: None)
+        inserted = [c[4] for c in http.calls if c[1] == "/rest/v1/decisions" and c[0] == "POST"]
+        self.assertEqual(inserted[0]["space_id"], "sp-1")
+        self.assertEqual(http.session_posts()[0][4]["space_id"], "sp-1")
+        gets = [c[2] for c in http.calls if c[1] == "/rest/v1/decisions" and c[0] == "GET"]
+        self.assertTrue(gets and all(q.get("space_id") == "eq.sp-1" for q in gets))
+
+    def test_no_space_no_field(self):
+        http = SpaceHttp()
+        api = n.Api("https://x.supabase.co", "k", opener=http)
+        n.cmd_register(api, "P", "d", head="N", out=lambda *_: None)
+        self.assertNotIn("space_id", http.session_posts()[0][4])
 
 
 if __name__ == "__main__":

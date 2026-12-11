@@ -20,8 +20,15 @@ NANGNANG_HEAD=N             # 선택
 | `report <notes> <번호> [--head N]` | 결재 블록 하나를 폰 카드로 보냄 |
 | `watch [--head N] [--follow <notes>]` | 폰 답을 헤드 창에 입력, 60초마다 세션 신호, `--follow`면 자동 report도 |
 | `follow --notes <notes> [--head N] [--all-open]` | `## 결재 대기`에서 새 블록만 자동 report(30초마다) |
+| `init --pin 1234` 또는 `init --auto` | 개인 공간을 만들고 링크·PIN을 한 번 보여 줌, `mac/.env`에 공간 id·토큰 기록 |
 | `register --project <이름> --desc '<한 줄>'` | 세션 등록 |
 | `result <번호> '<한 줄>'` | 결재 끝, 결과 한 줄 푸시 |
+
+## 개인 공간 (init)
+
+- 서버 RPC `create_space(p_pin)`를 service role로 부릅니다. 없으면 `서버에 create_space 없음` 한 줄로 끝납니다.
+- 링크 `<NANGNANG_SITE_URL>/s/<토큰>`(기본 `https://nangnang.vercel.app`)과 PIN은 **그때 한 번만** 보입니다. PIN은 어디에도 저장하지 않습니다.
+- 그 뒤로는 `NANGNANG_SPACE_ID`가 있으면 report·register·watch가 그 공간에만 씁니다.
 
 ## follow가 보내는 블록
 

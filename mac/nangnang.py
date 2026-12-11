@@ -26,6 +26,12 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       첫 실행 때 이미 결정된 옛 블록은 보낸 것으로 표시한다(한꺼번에 쏟지 않음).
       `watch --follow <notes>`로 watch와 같이 돌릴 수도 있다.
 
+  python3 mac/nangnang.py init [--pin 1234 | --auto] [--force]
+      개인 공간을 만든다: service role로 RPC create_space(p_pin) → {id, token}.
+      링크 <NANGNANG_SITE_URL>/s/<token>과 PIN을 한 번만 보여 주고, mac/.env에
+      NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN을 적는다(다른 줄은 그대로, PIN은 파일에 안 씀).
+      --auto면 6자리 PIN을 만든다. 이미 공간이 있으면 --force 없이는 새로 만들지 않는다.
+
   python3 mac/nangnang.py register [--head N] --project <이름> --desc '<한 줄>'
       sessions에 이 헤드를 등록(upsert, 처음 한 번). state는 대기 중 결정이 있으면 waiting, 없으면 working.
 
@@ -39,6 +45,9 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
   NANGNANG_HEAD_SURFACE   헤드 창 cmux surface ref(예: surface:3) — watch에 필요
   NANGNANG_HEAD           (선택) 기본 헤드 글자
   NANGNANG_POLL           (선택) watch 간격 초, 기본 3
+  NANGNANG_SPACE_ID       (선택, init이 씀) 있으면 decisions·sessions에 space_id를 넣고 조회도 그 공간만
+  NANGNANG_SPACE_TOKEN    (init이 씀) 개인 링크 토큰
+  NANGNANG_SITE_URL       (선택) 링크 주소, 기본 https://nangnang.vercel.app
   환경 변수가 없으면 mac/.env, 현재 폴더 .env 순서로 읽는다(이미 있는 값은 덮지 않음, git 제외).
 """
 
@@ -48,6 +57,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -160,6 +170,12 @@ def parse_block(text, no):
 
 # ---------- Supabase REST ----------
 
+class HttpError(RuntimeError):
+    def __init__(self, msg, code):
+        super().__init__(msg)
+        self.code = code
+
+
 class Api:
     def __init__(self, url, key, opener=None):
         if not url or not key:
@@ -167,6 +183,21 @@ class Api:
         self.url = url.rstrip("/")
         self.key = key
         self.opener = opener or urllib.request.urlopen
+        self.space_id = None  # 있으면 행에 넣고 조회도 그 공간만
+
+    def scoped(self, params):
+        if self.space_id:
+            params = dict(params, space_id=f"eq.{self.space_id}")
+        return urllib.parse.urlencode(params)
+
+    def create_space(self, pin):
+        """RPC create_space(p_pin) → {id, token}."""
+        res = self.request("POST", "/rest/v1/rpc/create_space", {"p_pin": pin})
+        if isinstance(res, list):
+            res = res[0] if res else None
+        if not isinstance(res, dict) or not res.get("id") or not res.get("token"):
+            raise RuntimeError(f"create_space 응답이 이상합니다: {res!r}"[:200])
+        return res
 
     def request(self, method, path, body=None, prefer=None):
         headers = {
@@ -184,22 +215,23 @@ class Api:
                 self.last_status = getattr(resp, "status", None) or 200
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
-            raise RuntimeError(f"{method} {path.split('?')[0]} → HTTP {e.code}: {detail}") from None
+            raise HttpError(f"{method} {path.split('?')[0]} → HTTP {e.code}: {detail}", e.code) from None
         return json.loads(raw) if raw else None
 
     # sessions (v1.1)
     def upsert_session(self, row):
-        """POST + merge-duplicates: 보낸 칸만 덮고 나머지(project 등)는 그대로."""
-        return self.request("POST", "/rest/v1/sessions?on_conflict=head", row,
+        """POST + merge-duplicates: 보낸 칸만 덮고 나머지(project 등)는 그대로.
+        on_conflict를 주지 않아 PK로 병합 — PK가 head든 (space_id, head)든(0006) 같이 동작."""
+        return self.request("POST", "/rest/v1/sessions", row,
                             prefer="resolution=merge-duplicates,return=minimal")
 
     def has_pending(self, head):
-        q = urllib.parse.urlencode({"head": f"eq.{head}", "status": "eq.pending", "select": "id", "limit": "1"})
+        q = self.scoped({"head": f"eq.{head}", "status": "eq.pending", "select": "id", "limit": "1"})
         return bool(self.request("GET", f"/rest/v1/decisions?{q}"))
 
     # decisions
     def find(self, head, no):
-        q = urllib.parse.urlencode({"head": f"eq.{head}", "no": f"eq.{no}", "select": "id,status"})
+        q = self.scoped({"head": f"eq.{head}", "no": f"eq.{no}", "select": "id,status"})
         return self.request("GET", f"/rest/v1/decisions?{q}") or []
 
     def insert(self, row):
@@ -219,7 +251,7 @@ class Api:
         params = {"status": "eq.answered", "select": "id,head,no,choice", "order": "answered_at.asc"}
         if head:
             params["head"] = f"eq.{head}"
-        return self.request("GET", "/rest/v1/decisions?" + urllib.parse.urlencode(params)) or []
+        return self.request("GET", "/rest/v1/decisions?" + self.scoped(params)) or []
 
     def transition(self, decision_id, from_status, patch):
         """status가 from_status일 때만 바꾼다. 바뀐 행 목록(빈 목록 = 다른 쪽이 먼저 바꿈)."""
@@ -227,7 +259,7 @@ class Api:
         return self.request("PATCH", f"/rest/v1/decisions?{q}", patch, prefer="return=representation") or []
 
     def finish(self, head, no, result):
-        q = urllib.parse.urlencode({"head": f"eq.{head}", "no": f"eq.{no}"})
+        q = self.scoped({"head": f"eq.{head}", "no": f"eq.{no}"})
         return self.request("PATCH", f"/rest/v1/decisions?{q}",
                             {"status": "done", "result": result}, prefer="return=representation") or []
 
@@ -274,6 +306,8 @@ def report_text(api, text, no, head=None, force=False, out=print):
     block = parse_block(text, no)
     lang = block.pop("lang", None)
     block["head"] = resolve_head(head, block)
+    if getattr(api, "space_id", None):
+        block["space_id"] = api.space_id
     if not force:
         existing = api.find(block["head"], block["no"])
         if existing:
@@ -310,7 +344,10 @@ def deliver_once(api, surface, head=None, send=cmux_send, out=print):
 
 def session_row(api, head, **extra):
     state = "waiting" if api.has_pending(head) else "working"
-    return dict(extra, head=head, state=state, last_seen=now_iso())
+    row = dict(extra, head=head, state=state, last_seen=now_iso())
+    if getattr(api, "space_id", None):
+        row["space_id"] = api.space_id
+    return row
 
 
 class Heartbeat:
@@ -484,6 +521,63 @@ def cmd_follow(api, notes, head=None, all_open=False, once=False, interval=30.0,
         time.sleep(interval)
 
 
+# ---------- init: 개인 공간 (v1.3) ----------
+
+DEFAULT_SITE = "https://nangnang.vercel.app"
+ENV_PATH = os.path.join(HERE, ".env")
+
+
+def make_pin():
+    return f"{secrets.randbelow(10 ** 6):06d}"
+
+
+def update_env_file(path, updates):
+    """KEY=값 줄을 바꾸거나 끝에 더한다. 다른 줄·주석은 그대로."""
+    lines = []
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    left = dict(updates)
+    for i, line in enumerate(lines):
+        bare = line.strip()
+        if bare.startswith("export "):
+            bare = bare[len("export "):]
+        key = bare.split("=", 1)[0].strip() if "=" in bare and not bare.startswith("#") else None
+        if key in left:
+            lines[i] = f"{key}={left.pop(key)}"
+    lines += [f"{k}={v}" for k, v in left.items()]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def cmd_init(api, pin=None, auto=False, force=False, env_path=ENV_PATH, environ=None, out=print):
+    environ = os.environ if environ is None else environ
+    if environ.get("NANGNANG_SPACE_ID") and not force:
+        raise SystemExit("이미 공간이 있습니다(NANGNANG_SPACE_ID). 새로 만들려면 --force")
+    if auto:
+        pin = make_pin()
+    if not pin or not re.fullmatch(r"\d{4,12}", pin):
+        raise SystemExit("PIN은 숫자 4~12자리: --pin 1234 또는 --auto")
+    try:
+        space = api.create_space(pin)
+    except HttpError as e:
+        if e.code == 404:
+            out("❌ 서버에 create_space 없음(RPC가 아직 배포되지 않았습니다)")
+            return None
+        raise
+    update_env_file(env_path, {"NANGNANG_SPACE_ID": space["id"], "NANGNANG_SPACE_TOKEN": space["token"]})
+    environ["NANGNANG_SPACE_ID"], environ["NANGNANG_SPACE_TOKEN"] = space["id"], space["token"]
+    site = (environ.get("NANGNANG_SITE_URL") or DEFAULT_SITE).rstrip("/")
+    out("공간을 만들었습니다. 아래 두 줄은 지금 한 번만 보여 줍니다(PIN은 저장하지 않음).")
+    out(f"  링크: {site}/s/{space['token']}")
+    out(f"  PIN : {pin}")
+    out("mac/.env에 NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN을 적었습니다.")
+    return space
+
+
 def cmd_register(api, project, desc, head=None, out=print):
     head = resolve_head(head)
     row = session_row(api, head, project=project, description=desc)
@@ -538,6 +632,11 @@ def main(argv=None):
     g.add_argument("--head")
     g.add_argument("--project", required=True)
     g.add_argument("--desc", required=True)
+    i = sub.add_parser("init")
+    pin_group = i.add_mutually_exclusive_group(required=True)
+    pin_group.add_argument("--pin")
+    pin_group.add_argument("--auto", action="store_true")
+    i.add_argument("--force", action="store_true")
     s = sub.add_parser("result")
     s.add_argument("no", type=int)
     s.add_argument("text")
@@ -545,6 +644,7 @@ def main(argv=None):
     a = p.parse_args(argv)
 
     api = Api(os.environ.get("NANGNANG_SUPABASE_URL"), os.environ.get("NANGNANG_SERVICE_KEY"))
+    api.space_id = os.environ.get("NANGNANG_SPACE_ID") or None
     try:
         if a.cmd == "report":
             cmd_report(api, a.notes, a.no, a.head, a.force)
@@ -553,6 +653,9 @@ def main(argv=None):
                       follow=a.follow, all_open=a.all_open)
         elif a.cmd == "follow":
             cmd_follow(api, a.notes, a.head, a.all_open, a.once, a.interval)
+        elif a.cmd == "init":
+            if not cmd_init(api, a.pin, a.auto, a.force):
+                return 1
         elif a.cmd == "register":
             cmd_register(api, a.project, a.desc, a.head)
         else:
