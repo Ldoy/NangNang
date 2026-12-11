@@ -30,9 +30,30 @@ export const CONTENT = {
     ],
     howTitle: "사용법",
     steps: [
-      { title: "폰", text: "이 사이트를 홈 화면에 추가하고, PIN을 한 번 입력한 뒤 ‘알림 켜기’를 누릅니다." },
-      { title: "맥", code: "python3 mac/nangnang.py report <notes파일> <결재번호>\npython3 mac/nangnang.py watch" },
-      { title: "답하면 이어짐", text: "폰 카드에서 확정하면 watch가 헤드 창에 답을 넣고, 결과 한 줄이 폰에 돌아옵니다." },
+      {
+        title: "맥에 설치",
+        text: "python3 3.9 이상이면 됩니다(의존성 없음).",
+        code: "pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'",
+      },
+      {
+        title: "내 공간 만들기",
+        text: ".env에 NANGNANG_SUPABASE_URL·NANGNANG_SERVICE_KEY·NANGNANG_HEAD_SURFACE를 적고 init. 개인 링크와 PIN은 이때 한 번만 보이니 적어 두세요.",
+        code: "nangnang init --auto   # 또는 --pin 1234",
+      },
+      {
+        title: "폰에서 링크 열기",
+        text: "받은 링크(/s/…)를 폰에서 열고 PIN을 넣은 뒤 ‘🔔 알림 켜기’. iPhone은 홈 화면에 추가한 뒤 켭니다.",
+      },
+      {
+        title: "맥에서 켜 두기",
+        text: "헤드 결재 기록에서 사람에게 넘긴 결재를 폰으로 보내고, 폰에서 고른 답을 헤드 창에 넣습니다.",
+        code: "nangnang start --notes <헤드 결재 기록 파일> --head N\nnangnang status\nnangnang stop --head N",
+      },
+      {
+        title: "직접 띄우기",
+        text: "내 Supabase에 supabase/migrations를 0001부터 순서대로 적용하고, notify 함수에 VAPID secret을 넣어 배포합니다. Vercel에는 NEXT_PUBLIC_SUPABASE_URL·NEXT_PUBLIC_SUPABASE_ANON_KEY·NEXT_PUBLIC_VAPID_PUBLIC_KEY 3개를 넣습니다.",
+        code: "supabase db push\nsupabase secrets set VAPID_PUBLIC_KEY=… VAPID_PRIVATE_KEY=… VAPID_SUBJECT=mailto:…\nsupabase functions deploy notify",
+      },
     ],
     installNote: "설치 방법은 GitHub README에 있어요.",
     stackTitle: "구성",
@@ -69,9 +90,30 @@ export const CONTENT = {
     ],
     howTitle: "How to use",
     steps: [
-      { title: "Phone", text: "Add this site to your home screen, enter the PIN once, then tap “Enable notifications”." },
-      { title: "Mac", code: "python3 mac/nangnang.py report <notes-file> <decision-no>\npython3 mac/nangnang.py watch" },
-      { title: "Answer, and it resumes", text: "Confirm on the card, watch types it into the head window, and a one-line result comes back to your phone." },
+      {
+        title: "Install on your Mac",
+        text: "Needs python3 3.9+ (no dependencies).",
+        code: "pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'",
+      },
+      {
+        title: "Create your space",
+        text: "Put NANGNANG_SUPABASE_URL, NANGNANG_SERVICE_KEY and NANGNANG_HEAD_SURFACE in .env, then run init. Your personal link and PIN are shown only once, so write them down.",
+        code: "nangnang init --auto   # or --pin 1234",
+      },
+      {
+        title: "Open the link on your phone",
+        text: "Open the link you got (/s/…) on your phone, enter the PIN and tap ‘🔔 Turn on notifications’. On iPhone, add it to the Home Screen first.",
+      },
+      {
+        title: "Keep it running on your Mac",
+        text: "Decisions handed to a human in the head's notes go to your phone, and the answer you pick is typed into the head window.",
+        code: "nangnang start --notes <head decision notes file> --head N\nnangnang status\nnangnang stop --head N",
+      },
+      {
+        title: "Host it yourself",
+        text: "Apply supabase/migrations to your Supabase in order from 0001, set the VAPID secrets on the notify function and deploy it. In Vercel, set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY and NEXT_PUBLIC_VAPID_PUBLIC_KEY.",
+        code: "supabase db push\nsupabase secrets set VAPID_PUBLIC_KEY=… VAPID_PRIVATE_KEY=… VAPID_SUBJECT=mailto:…\nsupabase functions deploy notify",
+      },
     ],
     installNote: "Setup instructions are in the GitHub README.",
     stackTitle: "Stack",

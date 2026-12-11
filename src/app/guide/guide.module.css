@@ -159,6 +159,9 @@
   min-width: 0;
   flex: 1;
 }
+.step p {
+  overflow-wrap: anywhere; /* 긴 환경 변수 이름이 카드 밖으로 나가지 않게 */
+}
 .stepNo {
   flex: none;
   width: 32px;

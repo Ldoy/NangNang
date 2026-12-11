@@ -108,7 +108,8 @@ export function GuideView({ lang }: { lang: Lang }) {
               <span className={styles.stepNo}>{i + 1}</span>
               <div>
                 <strong>{s.title}</strong>
-                {"code" in s ? <pre className={styles.code}>{s.code}</pre> : <p>{s.text}</p>}
+                <p>{s.text}</p>
+                {"code" in s && <pre className={styles.code}>{s.code}</pre>}
               </div>
             </li>
           ))}
