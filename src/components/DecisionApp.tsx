@@ -40,7 +40,7 @@ function readDemo(): number {
 // 지금 시각(30초마다). 서버 렌더에선 0 → 사전 렌더에 시각이 박히지 않게
 let nowCache = 0;
 let startedAt = 0;
-const nowStore = {
+export const nowStore = {
   subscribe(cb: () => void) {
     const id = setInterval(() => {
       nowCache = Date.now();

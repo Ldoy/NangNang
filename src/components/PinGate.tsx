@@ -48,7 +48,8 @@ export const pinStore = {
   getServer: (): string | null => null,
 };
 
-export function PinGate() {
+/** onSave가 없으면 이 기기(localStorage)에 저장. sub·error로 문구를 바꿀 수 있음 */
+export function PinGate({ onSave, sub, error }: { onSave?: (pin: string) => void; sub?: string; error?: string } = {}) {
   const [pin, setPin] = useState("");
   const t = useT();
 
@@ -59,14 +60,15 @@ export function PinGate() {
         e.preventDefault();
         const v = pin.trim();
         if (!v) return;
-        savePin(v);
+        (onSave ?? savePin)(v);
       }}
     >
       <p className={styles.cat} aria-hidden>
         🐱
       </p>
       <h2 className={styles.title}>{t.pinTitle}</h2>
-      <p className={styles.muted}>{t.pinSub}</p>
+      <p className={styles.muted}>{sub ?? t.pinSub}</p>
+      {error && <p className={styles.error}>{error}</p>}
       <input
         className={styles.pinInput}
         type="password"
