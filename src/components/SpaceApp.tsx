@@ -3,12 +3,13 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useParams } from "next/navigation";
 import styles from "@/app/page.module.css";
-import { answerSpaceDecision, getSpaceFeed, readSpacePin, writeSpacePin, type SpaceFeed } from "@/lib/space";
+import { answerSpaceDecision, getSpaceFeed, readSpacePin, saveSpacePush, writeSpacePin, type SpaceFeed } from "@/lib/space";
 import { isFakeMode } from "@/lib/supabase";
 import type { Decision } from "@/lib/types";
 import { errText, useLang, useT } from "@/lib/i18n";
 import { DecisionCard, nowStore } from "./DecisionApp";
 import { PinGate } from "./PinGate";
+import { PushButton } from "./PushButton";
 import { SessionFeed } from "./SessionFeed";
 
 const POLL_MS = 20000; // 공간별 비공개 Realtime 전까지는 다시 불러오기로
@@ -71,9 +72,15 @@ export function SpaceApp() {
       );
     load();
     const id = fake ? undefined : setInterval(load, POLL_MS);
+    // 알림을 눌러 이 창으로 돌아오면 바로 다시 불러옴(sw.js가 /s/ 창은 포커스만 함)
+    const onFocus = () => {
+      if (!fake) load();
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
       clearInterval(id);
+      window.removeEventListener("focus", onFocus);
     };
   }, [pin, token, fake, lang, t]);
 
@@ -161,6 +168,12 @@ export function SpaceApp() {
           )}
         />
       )}
+      <PushButton
+        pin={pin}
+        save={async (keys) => {
+          if ((await saveSpacePush(token, pin, keys, { demo: fake })) === "fake") throw new Error(t.fakeNoSave);
+        }}
+      />
     </>
   );
 }

@@ -21,16 +21,20 @@ self.addEventListener("push", (event) => {
   );
 });
 
+// 열린 냥냥 창이 있으면 그 창으로: 개인 링크(/s/…) 창은 공간을 잃지 않게 포커스만(창이 다시 불러옴),
+// 루트 창은 payload url(결정 ?id=)로 옮긴 뒤 포커스. 열린 창이 없으면 payload url을 새로 연다
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
-      for (const w of wins) {
-        if ("focus" in w) {
-          w.navigate(url);
-          return w.focus();
-        }
+      const ours = wins.filter((w) => new URL(w.url).origin === self.location.origin && "focus" in w);
+      const space = ours.find((w) => new URL(w.url).pathname.startsWith("/s/"));
+      if (space) return space.focus();
+      const root = ours[0];
+      if (root) {
+        if ("navigate" in root) root.navigate(url).catch(() => {});
+        return root.focus(); // 기다리지 않고 바로 포커스(알림 클릭 허용 시간 안에)
       }
       return self.clients.openWindow(url);
     }),
