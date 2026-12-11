@@ -2,9 +2,26 @@
 
 python3 표준 라이브러리만 씁니다. 자세한 옵션은 파일 맨 위 docstring에 있습니다.
 
+## 설치
+
+```bash
+pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'
+nangnang --help
+```
+
+의존성은 없습니다(python3 3.9 이상). 저장소에서 바로 `python3 mac/nangnang.py …`로 써도 됩니다.
+
 ## 설정
 
-`mac/.env.example`을 `mac/.env`로 복사해서 채웁니다(git 제외).
+`.env`는 아래 순서로 찾고, 앞 파일이 이깁니다(이미 있는 환경 변수는 덮지 않음).
+
+1. `--env <파일>`
+2. 현재 폴더 `.env`
+3. `mac/.env` (저장소에서 쓸 때)
+4. `~/.config/nangnang/.env` (pipx 설치판 기본)
+
+`nangnang init`은 이 순서에서 처음 있는 파일에 공간 id·토큰을 적고, 하나도 없으면 `~/.config/nangnang/.env`를 만듭니다.
+처음에는 `mac/.env.example`을 위 중 한 곳에 복사해서 채웁니다(git 제외).
 
 ```
 NANGNANG_SUPABASE_URL=…

@@ -611,5 +611,89 @@ class InitTest(unittest.TestCase):
         self.assertNotIn("space_id", http.session_posts()[0][4])
 
 
+class EnvPathTest(unittest.TestCase):
+    """임시 HOME·현재 폴더로 .env 찾는 순서와 init이 쓰는 곳."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.home = os.path.join(self.root, "home")
+        self.cwd = os.path.join(self.root, "work")
+        os.makedirs(self.home)
+        os.makedirs(self.cwd)
+        self.old = (os.getcwd(), os.environ.get("HOME"), os.environ.pop("XDG_CONFIG_HOME", None))
+        os.environ["HOME"] = self.home
+        os.chdir(self.cwd)
+        self.here = n.HERE
+        n.HERE = os.path.join(self.root, "pkg")  # mac/.env 자리(설치판처럼 비어 있음)
+        os.makedirs(n.HERE)
+        self.config = os.path.join(self.home, ".config", "nangnang", ".env")
+
+    def tearDown(self):
+        import shutil
+        cwd, home, xdg = self.old
+        os.chdir(cwd)
+        if home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = home
+        if xdg is not None:
+            os.environ["XDG_CONFIG_HOME"] = xdg
+        n.HERE = self.here
+        shutil.rmtree(self.root)
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def test_order(self):
+        explicit = os.path.join(self.root, "x.env")
+        self.assertEqual(n.env_candidates(explicit), [
+            explicit, os.path.abspath(".env"),
+            os.path.join(n.HERE, ".env"), self.config])
+
+    def test_load_precedence(self):
+        explicit = os.path.join(self.root, "x.env")
+        self.put(explicit, "A=explicit\n")
+        self.put(os.path.join(self.cwd, ".env"), "A=cwd\nB=cwd\n")
+        self.put(os.path.join(n.HERE, ".env"), "B=mac\nC=mac\n")
+        self.put(self.config, "C=config\nD=config\n")
+        env = {}
+        n.load_dotenv(n.env_candidates(explicit), env)
+        self.assertEqual(env, {"A": "explicit", "B": "cwd", "C": "mac", "D": "config"})
+
+    def test_write_path(self):
+        self.assertEqual(n.env_write_path(), self.config)  # 아무것도 없으면 ~/.config
+        self.put(self.config, "")
+        self.assertEqual(n.env_write_path(), self.config)
+        self.put(os.path.join(n.HERE, ".env"), "")
+        self.assertEqual(n.env_write_path(), os.path.join(n.HERE, ".env"))
+        self.put(os.path.join(self.cwd, ".env"), "")
+        self.assertEqual(n.env_write_path(), os.path.abspath(".env"))
+        self.assertEqual(n.env_write_path("~/my.env"), os.path.join(self.home, "my.env"))
+
+    def test_init_creates_config_env(self):
+        api = n.Api("https://x.supabase.co", "k", opener=SpaceHttp())
+        msgs = []
+        n.cmd_init(api, pin="1234", environ={}, out=msgs.append)
+        with open(self.config) as f:
+            self.assertIn("NANGNANG_SPACE_ID=sp-1", f.read())
+        self.assertTrue(any(self.config in m for m in msgs))
+
+    def test_main_env_flag_after_command(self):
+        explicit = os.path.join(self.root, "x.env")
+        self.put(explicit, "NANGNANG_HEAD=Q\n")
+        saved = {k: os.environ.pop(k, None) for k in ("NANGNANG_HEAD", "NANGNANG_SUPABASE_URL")}
+        try:
+            with self.assertRaises(SystemExit):  # URL·키 없음 → Api가 멈춤, 그 전에 --env는 읽힘
+                n.main(["register", "--project", "P", "--desc", "d", "--env", explicit])
+            self.assertEqual(os.environ.get("NANGNANG_HEAD"), "Q")
+        finally:
+            os.environ.pop("NANGNANG_HEAD", None)
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+
+
 if __name__ == "__main__":
     unittest.main()

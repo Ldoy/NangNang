@@ -48,7 +48,11 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
   NANGNANG_SPACE_ID       (선택, init이 씀) 있으면 decisions·sessions에 space_id를 넣고 조회도 그 공간만
   NANGNANG_SPACE_TOKEN    (init이 씀) 개인 링크 토큰
   NANGNANG_SITE_URL       (선택) 링크 주소, 기본 https://nangnang.vercel.app
-  환경 변수가 없으면 mac/.env, 현재 폴더 .env 순서로 읽는다(이미 있는 값은 덮지 않음, git 제외).
+  환경 변수가 없으면 .env를 이 순서로 읽는다(앞이 이김, 이미 있는 환경 변수는 덮지 않음):
+    --env <파일> → 현재 폴더 .env → mac/.env → ~/.config/nangnang/.env
+  init은 같은 순서에서 처음 있는 파일에 쓰고, 하나도 없으면 ~/.config/nangnang/.env를 만든다.
+
+설치(pipx): pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac' → `nangnang <명령>`
 """
 
 from __future__ import annotations
@@ -73,9 +77,39 @@ EN_FIELDS = {"kind": "종류", "options": "선택지", "reason": "근거", "undo
 
 # ---------- .env ----------
 
-def load_dotenv(paths=None, environ=None):
+def config_env_path(environ=None):
     environ = os.environ if environ is None else environ
-    paths = paths or [os.path.join(HERE, ".env"), os.path.join(os.getcwd(), ".env")]
+    base = environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "nangnang", ".env")
+
+
+def env_candidates(explicit=None, environ=None):
+    """.env 찾는 순서: --env → 현재 폴더 .env → mac/.env(이 파일 옆) → ~/.config/nangnang/.env"""
+    paths = [explicit] if explicit else []
+    paths += [os.path.join(os.getcwd(), ".env"), os.path.join(HERE, ".env"), config_env_path(environ)]
+    seen, out = set(), []
+    for path in paths:
+        real = os.path.abspath(os.path.expanduser(path))
+        if real not in seen:
+            seen.add(real)
+            out.append(real)
+    return out
+
+
+def env_write_path(explicit=None, environ=None):
+    """init이 쓸 곳: --env, 아니면 찾는 순서에서 처음 있는 파일, 없으면 ~/.config/nangnang/.env"""
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    for path in env_candidates(None, environ):
+        if os.path.isfile(path):
+            return path
+    return config_env_path(environ)
+
+
+def load_dotenv(paths=None, environ=None):
+    """찾는 순서대로 읽는다. 앞 파일·이미 있는 환경 변수가 이긴다(덮지 않음)."""
+    environ = os.environ if environ is None else environ
+    paths = paths or env_candidates(None, environ)
     for path in paths:
         if not os.path.isfile(path):
             continue
@@ -524,7 +558,6 @@ def cmd_follow(api, notes, head=None, all_open=False, once=False, interval=30.0,
 # ---------- init: 개인 공간 (v1.3) ----------
 
 DEFAULT_SITE = "https://nangnang.vercel.app"
-ENV_PATH = os.path.join(HERE, ".env")
 
 
 def make_pin():
@@ -553,8 +586,9 @@ def update_env_file(path, updates):
     os.replace(tmp, path)
 
 
-def cmd_init(api, pin=None, auto=False, force=False, env_path=ENV_PATH, environ=None, out=print):
+def cmd_init(api, pin=None, auto=False, force=False, env_path=None, environ=None, out=print):
     environ = os.environ if environ is None else environ
+    env_path = env_path or env_write_path(None, environ)
     if environ.get("NANGNANG_SPACE_ID") and not force:
         raise SystemExit("이미 공간이 있습니다(NANGNANG_SPACE_ID). 새로 만들려면 --force")
     if auto:
@@ -568,13 +602,14 @@ def cmd_init(api, pin=None, auto=False, force=False, env_path=ENV_PATH, environ=
             out("❌ 서버에 create_space 없음(RPC가 아직 배포되지 않았습니다)")
             return None
         raise
+    os.makedirs(os.path.dirname(env_path), exist_ok=True)
     update_env_file(env_path, {"NANGNANG_SPACE_ID": space["id"], "NANGNANG_SPACE_TOKEN": space["token"]})
     environ["NANGNANG_SPACE_ID"], environ["NANGNANG_SPACE_TOKEN"] = space["id"], space["token"]
     site = (environ.get("NANGNANG_SITE_URL") or DEFAULT_SITE).rstrip("/")
     out("공간을 만들었습니다. 아래 두 줄은 지금 한 번만 보여 줍니다(PIN은 저장하지 않음).")
     out(f"  링크: {site}/s/{space['token']}")
     out(f"  PIN : {pin}")
-    out("mac/.env에 NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN을 적었습니다.")
+    out(f"{env_path}에 NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN을 적었습니다.")
     return space
 
 
@@ -608,36 +643,42 @@ def guess_lang(title):
 
 
 def main(argv=None):
-    load_dotenv()
-    p = argparse.ArgumentParser(prog="nangnang", description="냥냥 맥 CLI (자세한 건 파일 맨 위)")
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--env")
+    known, _ = pre.parse_known_args(argv)
+    load_dotenv(env_candidates(known.env))
+    p = argparse.ArgumentParser(prog="nangnang", description="냥냥 맥 CLI (자세한 건 nangnang.py 맨 위)")
+    p.add_argument("--env", metavar="FILE", help=".env 파일(먼저 읽고, init이 여기에 씀)")
+    common = argparse.ArgumentParser(add_help=False)  # 명령 뒤에 --env를 써도 되게
+    common.add_argument("--env", metavar="FILE", default=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("report")
+    r = sub.add_parser("report", parents=[common])
     r.add_argument("notes")
     r.add_argument("no", type=int)
     r.add_argument("--head")
     r.add_argument("--force", action="store_true")
-    w = sub.add_parser("watch")
+    w = sub.add_parser("watch", parents=[common])
     w.add_argument("--once", action="store_true")
     w.add_argument("--head")
     w.add_argument("--interval", type=float, default=float(os.environ.get("NANGNANG_POLL", "3")))
     w.add_argument("--follow", metavar="NOTES", help="이 notes도 30초마다 보고 자동 report")
     w.add_argument("--all-open", action="store_true")
-    fo = sub.add_parser("follow")
+    fo = sub.add_parser("follow", parents=[common])
     fo.add_argument("--notes", required=True)
     fo.add_argument("--head")
     fo.add_argument("--all-open", action="store_true")
     fo.add_argument("--once", action="store_true")
     fo.add_argument("--interval", type=float, default=30.0)
-    g = sub.add_parser("register")
+    g = sub.add_parser("register", parents=[common])
     g.add_argument("--head")
     g.add_argument("--project", required=True)
     g.add_argument("--desc", required=True)
-    i = sub.add_parser("init")
+    i = sub.add_parser("init", parents=[common])
     pin_group = i.add_mutually_exclusive_group(required=True)
     pin_group.add_argument("--pin")
     pin_group.add_argument("--auto", action="store_true")
     i.add_argument("--force", action="store_true")
-    s = sub.add_parser("result")
+    s = sub.add_parser("result", parents=[common])
     s.add_argument("no", type=int)
     s.add_argument("text")
     s.add_argument("--head")
@@ -654,7 +695,7 @@ def main(argv=None):
         elif a.cmd == "follow":
             cmd_follow(api, a.notes, a.head, a.all_open, a.once, a.interval)
         elif a.cmd == "init":
-            if not cmd_init(api, a.pin, a.auto, a.force):
+            if not cmd_init(api, a.pin, a.auto, a.force, env_path=env_write_path(a.env)):
                 return 1
         elif a.cmd == "register":
             cmd_register(api, a.project, a.desc, a.head)
