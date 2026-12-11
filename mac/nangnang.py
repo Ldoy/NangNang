@@ -220,8 +220,9 @@ class Api:
 
     # sessions (v1.1)
     def upsert_session(self, row):
-        """POST + merge-duplicates: 보낸 칸만 덮고 나머지(project 등)는 그대로."""
-        return self.request("POST", "/rest/v1/sessions?on_conflict=head", row,
+        """POST + merge-duplicates: 보낸 칸만 덮고 나머지(project 등)는 그대로.
+        on_conflict를 주지 않아 PK로 병합 — PK가 head든 (space_id, head)든(0006) 같이 동작."""
+        return self.request("POST", "/rest/v1/sessions", row,
                             prefer="resolution=merge-duplicates,return=minimal")
 
     def has_pending(self, head):

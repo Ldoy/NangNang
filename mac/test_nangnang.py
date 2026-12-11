@@ -337,7 +337,7 @@ class SessionTest(unittest.TestCase):
     def test_register_upsert_working(self):
         n.cmd_register(self.api(), "NangNang", "냥냥 v1", head="N", out=lambda *_: None)
         (method, path, q, prefer, body), = self.http.session_posts()
-        self.assertEqual((method, q.get("on_conflict")), ("POST", "head"))
+        self.assertEqual((method, q), ("POST", {}))  # on_conflict 없음 → PK로 병합
         self.assertIn("resolution=merge-duplicates", prefer)
         self.assertEqual({k: body[k] for k in ("head", "project", "description", "state")},
                          {"head": "N", "project": "NangNang", "description": "냥냥 v1", "state": "working"})
