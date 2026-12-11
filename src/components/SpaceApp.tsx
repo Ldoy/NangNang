@@ -115,7 +115,7 @@ export function SpaceApp() {
         loadRef.current();
       }, SIGNAL_BATCH_MS);
     };
-    const stop = subscribeSpace(channel, onChanged, setLive, { demo: fake });
+    const stop = subscribeSpace(token, pin, channel, onChanged, setLive, { demo: fake });
     return () => {
       stop();
       clearTimeout(timer);
