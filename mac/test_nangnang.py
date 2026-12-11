@@ -580,7 +580,7 @@ class InitTest(unittest.TestCase):
     def test_missing_rpc_one_line(self):
         space, _ = self.run_init(SpaceHttp(rpc=False), pin="1234")
         self.assertIsNone(space)
-        self.assertEqual(self.msgs, ["❌ 서버에 create_space 없음(RPC가 아직 배포되지 않았습니다)"])
+        self.assertEqual(self.msgs, ["❌ 서버에 create_space 없음(RPC 아직 없음 — 배포되지 않았습니다)"])
         with open(self.env) as f:
             self.assertNotIn("SPACE_ID", f.read())
 
@@ -952,6 +952,72 @@ class KeyApiTest(unittest.TestCase):
                         out=self.q)
         import shutil
         shutil.rmtree(d)
+
+
+class InitPublicTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.env_path = os.path.join(self.dir, ".env")
+        self.msgs = []
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def http(self, status=200, body=None):
+        calls = []
+
+        def opener(req, timeout):
+            import urllib.error
+            calls.append((urllib.parse.urlsplit(req.full_url).path, req.get_header("Authorization"),
+                          json.loads(req.data)))
+            if status != 200:
+                raise urllib.error.HTTPError(req.full_url, status, "x", {}, io.BytesIO(body))
+            return _Resp(body)
+        opener.calls = calls
+        return opener
+
+    def run_init(self, environ, http):
+        api = n.init_api(environ, opener=http)
+        return n.cmd_init(api, pin="1234", env_path=self.env_path, environ=environ, out=self.msgs.append)
+
+    def test_anon_uses_public_rpc_and_saves_key(self):
+        http = self.http(body=json.dumps({"id": "sp", "token": "t" * 32, "mac_key": "MK"}).encode())
+        env = {"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_ANON_KEY": "anon"}
+        self.assertEqual(self.run_init(env, http)["id"], "sp")
+        path, auth, body = http.calls[0]
+        self.assertEqual((path, auth, body), ("/rest/v1/rpc/create_space_public", "Bearer anon", {"p_pin": "1234"}))
+        with open(self.env_path) as f:
+            text = f.read()
+        for line in ("NANGNANG_SPACE_ID=sp", "NANGNANG_SPACE_TOKEN=" + "t" * 32, "NANGNANG_SPACE_KEY=MK"):
+            self.assertIn(line, text)
+        self.assertFalse(any("MK" in m for m in self.msgs))
+
+    def test_service_key_keeps_create_space(self):
+        http = self.http(body=json.dumps({"id": "sp", "token": "t" * 32}).encode())
+        env = {"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_SERVICE_KEY": "svc", "NANGNANG_ANON_KEY": "anon"}
+        self.run_init(env, http)
+        self.assertEqual(http.calls[0][:2], ("/rest/v1/rpc/create_space", "Bearer svc"))
+
+    def test_too_many_spaces(self):
+        http = self.http(400, b'{"code":"P0001","message":"too many spaces"}')
+        env = {"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_ANON_KEY": "anon"}
+        self.assertIsNone(self.run_init(env, http))
+        self.assertEqual(len(self.msgs), 1)
+        self.assertIn("too many spaces", self.msgs[0])
+        self.assertFalse(os.path.exists(self.env_path))
+
+    def test_missing_public_rpc(self):
+        http = self.http(404, b'{"code":"PGRST202"}')
+        env = {"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_ANON_KEY": "anon"}
+        self.assertIsNone(self.run_init(env, http))
+        self.assertEqual(self.msgs, ["❌ 서버에 create_space_public 없음(RPC 아직 없음 — 배포되지 않았습니다)"])
+
+    def test_public_without_mac_key_is_error(self):
+        http = self.http(body=json.dumps({"id": "sp", "token": "t" * 32}).encode())
+        env = {"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_ANON_KEY": "anon"}
+        with self.assertRaises(RuntimeError):
+            self.run_init(env, http)
 
 
 if __name__ == "__main__":
