@@ -19,12 +19,14 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       헤드(--head 또는 NANGNANG_HEAD)를 알면 60초마다 sessions에 last_seen·state 신호를 보낸다.
       신호가 실패해도(테이블 없음 등) 경고는 처음 한 번만 내고 전달은 계속한다.
 
-  python3 mac/nangnang.py follow --notes <head-X-notes.md> [--head X] [--all-open] [--once]
+  python3 mac/nangnang.py follow --notes <head-X-notes.md> [--head X] [--all-open] [--include-existing] [--once]
       30초마다 notes의 '## 결재 대기' 칸을 읽어 폰에 보낼 블록만 report한다.
       기본: '→ 보류:' 줄이 생긴 블록(자동사냥이 멈춘 것). --all-open: '→ 결정'·'→ 처리'가 없는 블록 전부.
       보낸 번호는 상태 파일에 적어 두 번 보내지 않는다: 옛 mac/.nangnang-state.json이 있으면 그것,
       없으면 ~/.config/nangnang/state-<head>.json.
-      첫 실행 때 이미 결정된 옛 블록은 보낸 것으로 표시한다(한꺼번에 쏟지 않음).
+      첫 실행(상태 파일에 이 notes·head가 없음)이면 지금 있는 블록을 모두 '본 것'으로 적고 보내지 않는다
+      → 그 뒤 새로 생긴 블록부터 보낸다. --include-existing이면 옛 동작(결정된 것만 건너뛰고 나머지는 보냄).
+      watch --follow·start에도 같은 옵션.
       `watch --follow <notes>`로 watch와 같이 돌릴 수도 있다.
 
   python3 mac/nangnang.py init [--pin 1234 | --auto] [--force]
@@ -515,11 +517,11 @@ class Heartbeat:
 
 
 def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print, beat=None,
-              follow=None, all_open=False, state_path=None):
+              follow=None, all_open=False, state_path=None, include_existing=False):
     if not surface:
         raise SystemExit("NANGNANG_HEAD_SURFACE가 필요합니다(cmux surface ref)")
     beat = beat or Heartbeat(api, head or os.environ.get("NANGNANG_HEAD"), out=out)
-    follower = Follower(api, follow, resolve_head(head), all_open, out=out,
+    follower = Follower(api, follow, resolve_head(head), all_open, out=out, include_existing=include_existing,
                         state_path=state_path) if follow else None
     while True:
         beat.tick()
@@ -611,8 +613,9 @@ class Follower:
     """notes를 every초마다 읽어 폰에 보낼 블록만 report. 보낸 번호는 상태 파일에."""
 
     def __init__(self, api, notes, head, all_open=False, every=30.0, state_path=None,
-                 out=print, clock=time.monotonic):
+                 out=print, clock=time.monotonic, include_existing=False):
         state_path = state_path or default_state_path(head)
+        self.include_existing = include_existing
         self.api, self.notes, self.head, self.all_open = api, notes, head, all_open
         self.every, self.state_path, self.out, self.clock = every, state_path, out, clock
         self.key = f"{os.path.abspath(notes)}|{head}"
@@ -643,8 +646,14 @@ class Follower:
         blocks = scan_blocks(section)
         state = load_state(self.state_path) or {}
         sent = set(state.get(self.key, []))
-        if self.key not in state:  # 첫 실행: 이미 결정된 옛 블록은 보낸 것으로
-            sent |= {b["no"] for b in blocks if b["decided"]}
+        if self.key not in state:  # 첫 실행
+            if not self.include_existing:
+                # 지금 있는 블록은 모두 '본 것'으로 적고 보내지 않음 → 그 뒤 새로 생긴 블록부터
+                state[self.key] = sorted({b["no"] for b in blocks})
+                save_state(self.state_path, state)
+                self.out(f"follow 시작: 지금 있는 결재 {len(blocks)}개는 건너뜀(새 블록부터 보냄)")
+                return []
+            sent |= {b["no"] for b in blocks if b["decided"]}  # --include-existing: 결정된 것만 건너뜀
         done = []
         for b in blocks:
             if b["no"] in sent or not self.wants(b):
@@ -664,8 +673,10 @@ class Follower:
         return done
 
 
-def cmd_follow(api, notes, head=None, all_open=False, once=False, interval=30.0, out=print):
-    f = Follower(api, notes, resolve_head(head), all_open, every=interval, out=out)
+def cmd_follow(api, notes, head=None, all_open=False, once=False, interval=30.0, out=print,
+               include_existing=False):
+    f = Follower(api, notes, resolve_head(head), all_open, every=interval, out=out,
+                 include_existing=include_existing)
     while True:
         f.tick()
         if once:
@@ -808,7 +819,7 @@ def last_line(path):
 
 
 def cmd_start(notes, head, all_open=False, env_file=None, environ=None, spawn=subprocess.Popen,
-              alive=pid_is_ours, out=print):
+              alive=pid_is_ours, out=print, include_existing=False):
     environ = os.environ if environ is None else environ
     head = resolve_head(head)
     keys = (("NANGNANG_ANON_KEY", "NANGNANG_SPACE_KEY") if environ.get("NANGNANG_SPACE_KEY")
@@ -828,6 +839,8 @@ def cmd_start(notes, head, all_open=False, env_file=None, environ=None, spawn=su
            "--follow", os.path.abspath(notes)]
     if all_open:
         cmd.append("--all-open")
+    if include_existing:
+        cmd.append("--include-existing")
     if env_file:
         cmd += ["--env", os.path.abspath(env_file)]
     with open(log_path, "ab") as log:
@@ -903,10 +916,12 @@ def main(argv=None):
     w.add_argument("--interval", type=float, default=float(os.environ.get("NANGNANG_POLL", "3")))
     w.add_argument("--follow", metavar="NOTES", help="이 notes도 30초마다 보고 자동 report")
     w.add_argument("--all-open", action="store_true")
+    w.add_argument("--include-existing", action="store_true", help="첫 실행 때 지금 있는 블록도 보냄")
     fo = sub.add_parser("follow", parents=[common])
     fo.add_argument("--notes", required=True)
     fo.add_argument("--head")
     fo.add_argument("--all-open", action="store_true")
+    fo.add_argument("--include-existing", action="store_true", help="첫 실행 때 지금 있는 블록도 보냄")
     fo.add_argument("--once", action="store_true")
     fo.add_argument("--interval", type=float, default=30.0)
     g = sub.add_parser("register", parents=[common])
@@ -922,6 +937,7 @@ def main(argv=None):
     st.add_argument("--notes", required=True)
     st.add_argument("--head")
     st.add_argument("--all-open", action="store_true")
+    st.add_argument("--include-existing", action="store_true", help="첫 실행 때 지금 있는 블록도 보냄")
     sp = sub.add_parser("stop", parents=[common])
     sp.add_argument("--head")
     sub.add_parser("status", parents=[common])
@@ -933,7 +949,7 @@ def main(argv=None):
 
     # 키 없이도 되는 명령
     if a.cmd == "start":
-        cmd_start(a.notes, a.head, a.all_open, getattr(a, "env", None))
+        cmd_start(a.notes, a.head, a.all_open, getattr(a, "env", None), include_existing=a.include_existing)
         return 0
     if a.cmd == "stop":
         cmd_stop(a.head)
@@ -951,9 +967,10 @@ def main(argv=None):
             cmd_report(api, a.notes, a.no, a.head, a.force)
         elif a.cmd == "watch":
             cmd_watch(api, os.environ.get("NANGNANG_HEAD_SURFACE"), a.head, a.once, a.interval,
-                      follow=a.follow, all_open=a.all_open)
+                      follow=a.follow, all_open=a.all_open, include_existing=a.include_existing)
         elif a.cmd == "follow":
-            cmd_follow(api, a.notes, a.head, a.all_open, a.once, a.interval)
+            cmd_follow(api, a.notes, a.head, a.all_open, a.once, a.interval,
+                       include_existing=a.include_existing)
         elif a.cmd == "init":
             if not cmd_init(api, a.pin, a.auto, a.force, env_path=env_write_path(a.env)):
                 return 1
