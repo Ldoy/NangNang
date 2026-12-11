@@ -21,6 +21,18 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+      - uses: denoland/setup-deno@v2
+        if: hashFiles('supabase/functions/**/*.ts') != ''
+        with:
+          deno-version: v2.x
+      - name: notify 타입 검사 (supabase/functions 있을 때만)
+        run: |
+          if [ -f supabase/functions/notify/index.ts ]; then
+            # 루트 package.json이 있어도 npm: 패키지를 deno 캐시에서 받게(node_modules 모드 끔)
+            deno check --node-modules-dir=none supabase/functions/notify/index.ts
+          else
+            echo "supabase/functions/notify 없음 — 건너뜀"
+          fi
 
   mac:
     runs-on: ubuntu-latest
