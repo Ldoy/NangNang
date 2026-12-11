@@ -90,6 +90,18 @@ nangnang stop --head N
 - `stop`은 pid 파일의 프로세스가 `nangnang.py watch`일 때만 끕니다(pid 재사용으로 다른 프로세스를 끄지 않음).
 - 맥을 켤 때 자동으로 띄우려면 직접 등록하세요(이 CLI는 설치하지 않습니다). 예: 로그인 항목에 위 `start` 한 줄을 넣은 셸 스크립트, 또는 `~/Library/LaunchAgents`에 plist를 직접 만들기.
 
+## Claude Code 세션을 열면 자동으로 켜기 (hook)
+
+```bash
+nangnang hook print --notes ~/path/head-N-notes.md --head N          # 설정 조각만 보기
+nangnang hook install --project ~/path/project --notes ~/path/head-N-notes.md --head N
+nangnang hook uninstall --project ~/path/project --head N
+```
+
+- `install`은 그 폴더의 `.claude/settings.local.json`에만 씁니다(git 제외 파일). 기존 파일은 `settings.local.json.bak-<시각>`으로 복사한 뒤 `hooks.SessionStart`에 한 항목만 더하고, 같은 헤드 항목이 있으면 건너뜁니다.
+- 넣는 명령은 `nangnang start --notes … --head N`(이미 돌면 그대로, 출력은 버리고 실패해도 세션을 막지 않음)이고, 끝에 `# nangnang-hook:N` 표시가 있어 `uninstall`이 우리 항목만 뺍니다.
+- `~/.claude/settings.json`(전역)에는 쓰지 않습니다.
+
 ## 테스트
 
 ```bash

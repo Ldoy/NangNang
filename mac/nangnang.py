@@ -44,6 +44,12 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
   python3 mac/nangnang.py stop [--head X]      start로 띄운 watch를 끈다(pid 파일 기준, 없으면 한 줄)
   python3 mac/nangnang.py status               start로 띄운 watch들의 head·pid·로그 마지막 줄
 
+  python3 mac/nangnang.py hook print --notes <notes> [--head X]
+      Claude Code hooks 설정 조각(SessionStart에 `nangnang start --notes … --head X`)을 출력한다.
+  python3 mac/nangnang.py hook install --project <폴더> --notes <notes> [--head X]
+      그 폴더의 .claude/settings.local.json에만 위 hook을 병합한다(기존 파일은 .bak-<시각>으로 복사,
+      같은 헤드 항목이 있으면 건너뜀). hook uninstall --project <폴더> [--head X]는 우리 항목만 뺀다.
+
   python3 mac/nangnang.py register [--head N] --project <이름> --desc '<한 줄>'
       sessions에 이 헤드를 등록(upsert, 처음 한 번). state는 대기 중 결정이 있으면 waiting, 없으면 working.
 
@@ -76,6 +82,8 @@ import json
 import os
 import re
 import secrets
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -890,6 +898,127 @@ def cmd_status(environ=None, alive=pid_is_ours, out=print):
     return rows
 
 
+# ---------- hook: Claude Code 세션 시작 때 start (v1.3) ----------
+# 형식(Claude Code 공식 hooks): {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "…"}]}]}}
+
+HOOK_EVENT = "SessionStart"
+
+
+def hook_marker(head):
+    return f"# nangnang-hook:{head}"
+
+
+def cli_prefix(which=shutil.which):
+    """설치된 nangnang이 있으면 그것, 없으면 지금 파이썬으로 이 파일."""
+    if which("nangnang"):
+        return "nangnang"
+    return f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))}"
+
+
+def hook_command(notes, head, which=shutil.which):
+    # start는 이미 돌고 있으면 알리고 끝 → 세션마다 불러도 됨. 출력은 버리고 실패해도 세션을 막지 않음
+    return (f"{cli_prefix(which)} start --notes {shlex.quote(os.path.abspath(os.path.expanduser(notes)))} "
+            f"--head {shlex.quote(head)} >/dev/null 2>&1 || true {hook_marker(head)}")
+
+
+def hook_settings(notes, head, which=shutil.which):
+    return {"hooks": {HOOK_EVENT: [{"hooks": [{"type": "command", "command": hook_command(notes, head, which)}]}]}}
+
+
+def is_our_hook(h, head):
+    return isinstance(h, dict) and hook_marker(head) in str(h.get("command", ""))
+
+
+def settings_path(project):
+    return os.path.join(os.path.abspath(os.path.expanduser(project)), ".claude", "settings.local.json")
+
+
+def read_settings(path):
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as e:
+        raise SystemExit(f"{path}가 JSON이 아닙니다 — 손대지 않음 ({e})")
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} 맨 위가 객체가 아닙니다 — 손대지 않음")
+    return data
+
+
+def write_settings(path, data, existed, now=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    backup = None
+    if existed:
+        backup = f"{path}.bak-{now or time.strftime('%Y%m%d-%H%M%S')}"
+        shutil.copy2(path, backup)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    return backup
+
+
+def cmd_hook_print(notes, head, which=shutil.which, out=print):
+    head = resolve_head(head)
+    out(json.dumps(hook_settings(notes, head, which), ensure_ascii=False, indent=2))
+
+
+def cmd_hook_install(project, notes, head, which=shutil.which, out=print, now=None):
+    head = resolve_head(head)
+    if not os.path.isfile(os.path.expanduser(notes)):
+        raise SystemExit(f"notes 파일이 없습니다: {notes}")
+    path = settings_path(project)
+    data = read_settings(path)
+    existed = data is not None
+    data = data or {}
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise SystemExit(f"{path}의 hooks가 객체가 아닙니다 — 손대지 않음")
+    groups = hooks.setdefault(HOOK_EVENT, [])
+    if any(is_our_hook(h, head) for g in groups if isinstance(g, dict) for h in g.get("hooks", [])):
+        out(f"이미 있음: 헤드 {head} hook ({path}) — 건너뜀(바꾸려면 uninstall 뒤 install)")
+        return False
+    groups.append(hook_settings(notes, head, which)["hooks"][HOOK_EVENT][0])
+    backup = write_settings(path, data, existed, now)
+    out(f"설치: 헤드 {head} SessionStart hook → {path}" + (f" (백업 {backup})" if backup else ""))
+    return True
+
+
+def cmd_hook_uninstall(project, head, out=print, now=None):
+    head = resolve_head(head)
+    path = settings_path(project)
+    data = read_settings(path)
+    groups = ((data or {}).get("hooks") or {}).get(HOOK_EVENT)
+    if not isinstance(groups, list):
+        out(f"헤드 {head} hook 없음 ({path})")
+        return False
+    removed = 0
+    kept_groups = []
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("hooks"), list):
+            kept_groups.append(g)
+            continue
+        kept = [h for h in g["hooks"] if not is_our_hook(h, head)]
+        removed += len(g["hooks"]) - len(kept)
+        if kept:
+            kept_groups.append(dict(g, hooks=kept))
+    if not removed:
+        out(f"헤드 {head} hook 없음 ({path})")
+        return False
+    if kept_groups:
+        data["hooks"][HOOK_EVENT] = kept_groups
+    else:
+        del data["hooks"][HOOK_EVENT]
+        if not data["hooks"]:
+            del data["hooks"]
+    backup = write_settings(path, data, True, now)
+    out(f"제거: 헤드 {head} hook {removed}개 ({path}, 백업 {backup})")
+    return True
+
+
 def guess_lang(title):
     """블록 언어: 제목에 한글이 없으면 영어 블록으로 본다."""
     return None if title and re.search(r"[가-힣]", title) else ("en" if title else None)
@@ -941,6 +1070,18 @@ def main(argv=None):
     sp = sub.add_parser("stop", parents=[common])
     sp.add_argument("--head")
     sub.add_parser("status", parents=[common])
+    hk = sub.add_parser("hook", parents=[common])
+    hsub = hk.add_subparsers(dest="hook_cmd", required=True)
+    hp = hsub.add_parser("print", parents=[common])
+    hp.add_argument("--notes", required=True)
+    hp.add_argument("--head")
+    hi = hsub.add_parser("install", parents=[common])
+    hi.add_argument("--project", required=True)
+    hi.add_argument("--notes", required=True)
+    hi.add_argument("--head")
+    hu = hsub.add_parser("uninstall", parents=[common])
+    hu.add_argument("--project", required=True)
+    hu.add_argument("--head")
     s = sub.add_parser("result", parents=[common])
     s.add_argument("no", type=int)
     s.add_argument("text")
@@ -956,6 +1097,14 @@ def main(argv=None):
         return 0
     if a.cmd == "status":
         cmd_status()
+        return 0
+    if a.cmd == "hook":
+        if a.hook_cmd == "print":
+            cmd_hook_print(a.notes, a.head)
+        elif a.hook_cmd == "install":
+            cmd_hook_install(a.project, a.notes, a.head)
+        else:
+            cmd_hook_uninstall(a.project, a.head)
         return 0
 
     if a.cmd == "init":
