@@ -30,7 +30,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
   python3 mac/nangnang.py init [--pin 1234 | --auto] [--force]
       개인 공간을 만든다: service role로 RPC create_space(p_pin) → {id, token}.
       링크 <NANGNANG_SITE_URL>/s/<token>과 PIN을 한 번만 보여 주고, mac/.env에
-      NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN을 적는다(다른 줄은 그대로, PIN은 파일에 안 씀).
+      NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN(+ 응답에 mac_key가 있으면 NANGNANG_SPACE_KEY)을 적는다
+      (다른 줄은 그대로). PIN은 저장하지 않고, 공간 키는 .env에만 적고 화면에 내지 않는다.
       --auto면 6자리 PIN을 만든다. 이미 공간이 있으면 --force 없이는 새로 만들지 않는다.
 
   python3 mac/nangnang.py start --notes <head-X-notes.md> [--head X] [--all-open]
@@ -52,6 +53,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
   NANGNANG_HEAD_SURFACE   헤드 창 cmux surface ref(예: surface:3) — watch에 필요
   NANGNANG_HEAD           (선택) 기본 헤드 글자
   NANGNANG_POLL           (선택) watch 간격 초, 기본 3
+  NANGNANG_SPACE_KEY      (선택, init이 씀) 있으면 공간 키 방식: anon 키로 mac_* RPC만 부름(service 키 불필요)
+  NANGNANG_ANON_KEY       공간 키 방식에서 쓰는 anon 키
   NANGNANG_SPACE_ID       (선택, init이 씀) 있으면 decisions·sessions에 space_id를 넣고 조회도 그 공간만
   NANGNANG_SPACE_TOKEN    (init이 씀) 개인 링크 토큰
   NANGNANG_SITE_URL       (선택) 링크 주소, 기본 https://nangnang.vercel.app
@@ -241,12 +244,13 @@ class Api:
             raise RuntimeError(f"create_space 응답이 이상합니다: {res!r}"[:200])
         return res
 
-    def request(self, method, path, body=None, prefer=None):
+    def request(self, method, path, body=None, prefer=None, extra_headers=None):
         headers = {
             "apikey": self.key,
             "Authorization": f"Bearer {self.key}",
             "Content-Type": "application/json",
         }
+        headers.update(extra_headers or {})
         if prefer:
             headers["Prefer"] = prefer
         data = json.dumps(body).encode() if body is not None else None
@@ -280,13 +284,15 @@ class Api:
         rows = self.request("POST", "/rest/v1/decisions", row, prefer="return=representation")
         return rows[0]
 
+    notify_headers = None
+
     def notify(self, decision_id, lang=None, body_text=None):
         body = {"decision_id": decision_id}
         if body_text:
             body["body"] = body_text
         if lang:
             body["lang"] = lang
-        res = self.request("POST", "/functions/v1/notify", body)
+        res = self.request("POST", "/functions/v1/notify", body, extra_headers=self.notify_headers)
         return dict(res if isinstance(res, dict) else {}, status=getattr(self, "last_status", 200))
 
     def answered(self, head=None):
@@ -304,6 +310,78 @@ class Api:
         q = self.scoped({"head": f"eq.{head}", "no": f"eq.{no}"})
         return self.request("PATCH", f"/rest/v1/decisions?{q}",
                             {"status": "done", "result": result}, prefer="return=representation") or []
+
+
+class KeyApi(Api):
+    """공간 키 방식(v1.3, 결재#83): anon 키 + NANGNANG_SPACE_KEY로 mac_* RPC만 부른다.
+    service role 키가 맥에 없어도 되고, 공간은 키가 정한다(space_id를 따로 보내지 않음)."""
+
+    def __init__(self, url, anon_key, space_key, opener=None):
+        if not url or not anon_key or not space_key:
+            raise SystemExit("NANGNANG_SUPABASE_URL·NANGNANG_ANON_KEY·NANGNANG_SPACE_KEY가 필요합니다")
+        super().__init__(url, anon_key, opener)
+        self.space_key = space_key
+        self.notify_headers = {"x-nangnang-key": space_key}
+
+    def rpc(self, name, **params):
+        return self.request("POST", f"/rest/v1/rpc/{name}", dict(params, p_key=self.space_key))
+
+    def list_decisions(self, head=None, status=None):
+        rows = self.rpc("mac_list_decisions", p_head=head, p_status=status)
+        return rows if isinstance(rows, list) else []
+
+    # sessions
+    def upsert_session(self, row):
+        return self.rpc("mac_upsert_session", p_head=row["head"], p_project=row.get("project"),
+                        p_desc=row.get("description"), p_state=row.get("state"))
+
+    def has_pending(self, head):
+        return bool(self.list_decisions(head, "pending"))
+
+    # decisions
+    def find(self, head, no):
+        return [r for r in self.list_decisions(head) if r.get("no") == no]
+
+    def insert(self, row):
+        res = self.rpc("mac_report_decision", p_decision=row)
+        if isinstance(res, list):
+            res = res[0] if res else None
+        if isinstance(res, dict):
+            res = res.get("id") or res.get("mac_report_decision")
+        if not res:
+            raise RuntimeError("mac_report_decision이 id를 돌려주지 않았습니다")
+        return dict(row, id=res)
+
+    def answered(self, head=None):
+        rows = self.list_decisions(head, "answered")
+        return sorted(rows, key=lambda r: r.get("answered_at") or "")
+
+    def set_result(self, decision_id, patch):
+        res = self.rpc("mac_set_result", p_id=decision_id, p_patch=patch)
+        if isinstance(res, list):
+            return [r for r in res if r]
+        return [res] if res else []
+
+    def transition(self, decision_id, from_status, patch):
+        """조건부 전환: p_patch.expect_status를 서버가 확인해 맞을 때만 바꾸고 행을 돌려줌(아니면 null)."""
+        return self.set_result(decision_id, dict(patch, expect_status=from_status))
+
+    def finish(self, head, no, result):
+        rows = self.find(head, no)
+        if not rows:
+            return []
+        return self.set_result(rows[0]["id"], {"status": "done", "result": result})
+
+
+def make_api(environ=None, opener=None):
+    """NANGNANG_SPACE_KEY가 있으면 공간 키 방식, 없으면 service role REST."""
+    environ = os.environ if environ is None else environ
+    if environ.get("NANGNANG_SPACE_KEY"):
+        return KeyApi(environ.get("NANGNANG_SUPABASE_URL"), environ.get("NANGNANG_ANON_KEY"),
+                      environ["NANGNANG_SPACE_KEY"], opener)
+    api = Api(environ.get("NANGNANG_SUPABASE_URL"), environ.get("NANGNANG_SERVICE_KEY"), opener)
+    api.space_id = environ.get("NANGNANG_SPACE_ID") or None
+    return api
 
 
 def notify_lines(res):
@@ -624,8 +702,11 @@ def cmd_init(api, pin=None, auto=False, force=False, env_path=None, environ=None
             return None
         raise
     os.makedirs(os.path.dirname(env_path), exist_ok=True)
-    update_env_file(env_path, {"NANGNANG_SPACE_ID": space["id"], "NANGNANG_SPACE_TOKEN": space["token"]})
-    environ["NANGNANG_SPACE_ID"], environ["NANGNANG_SPACE_TOKEN"] = space["id"], space["token"]
+    updates = {"NANGNANG_SPACE_ID": space["id"], "NANGNANG_SPACE_TOKEN": space["token"]}
+    if space.get("mac_key"):  # 공간 키(출력하지 않음)
+        updates["NANGNANG_SPACE_KEY"] = space["mac_key"]
+    update_env_file(env_path, updates)
+    environ.update(updates)
     site = (environ.get("NANGNANG_SITE_URL") or DEFAULT_SITE).rstrip("/")
     out("공간을 만들었습니다. 아래 두 줄은 지금 한 번만 보여 줍니다(PIN은 저장하지 않음).")
     out(f"  링크: {site}/s/{space['token']}")
@@ -707,8 +788,9 @@ def cmd_start(notes, head, all_open=False, env_file=None, environ=None, spawn=su
               alive=pid_is_ours, out=print):
     environ = os.environ if environ is None else environ
     head = resolve_head(head)
-    missing = [k for k in ("NANGNANG_SUPABASE_URL", "NANGNANG_SERVICE_KEY", "NANGNANG_HEAD_SURFACE")
-               if not environ.get(k)]
+    keys = (("NANGNANG_ANON_KEY", "NANGNANG_SPACE_KEY") if environ.get("NANGNANG_SPACE_KEY")
+            else ("NANGNANG_SERVICE_KEY",))
+    missing = [k for k in ("NANGNANG_SUPABASE_URL", *keys, "NANGNANG_HEAD_SURFACE") if not environ.get(k)]
     if missing:
         raise SystemExit(f"설정이 없습니다: {', '.join(missing)}(.env 또는 환경 변수)")
     if not os.path.isfile(notes):
@@ -837,8 +919,10 @@ def main(argv=None):
         cmd_status()
         return 0
 
-    api = Api(os.environ.get("NANGNANG_SUPABASE_URL"), os.environ.get("NANGNANG_SERVICE_KEY"))
-    api.space_id = os.environ.get("NANGNANG_SPACE_ID") or None
+    if a.cmd == "init":  # create_space는 service role로만
+        api = Api(os.environ.get("NANGNANG_SUPABASE_URL"), os.environ.get("NANGNANG_SERVICE_KEY"))
+    else:
+        api = make_api()
     try:
         if a.cmd == "report":
             cmd_report(api, a.notes, a.no, a.head, a.force)

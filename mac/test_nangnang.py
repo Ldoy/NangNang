@@ -813,5 +813,146 @@ class StartStopTest(unittest.TestCase):
         self.assertFalse(n.pid_is_ours(me, ps=lambda p: "/bin/sleep 30"))
 
 
+class RpcHttp:
+    """mac_* RPC를 흉내: decisions를 메모리에, expect_status 조건부 전환."""
+
+    def __init__(self):
+        self.rows, self.calls = [], []
+
+    def __call__(self, req, timeout):
+        path = urllib.parse.urlsplit(req.full_url).path
+        body = json.loads(req.data) if req.data else {}
+        hdr = {k.lower(): v for k, v in req.header_items()}
+        self.calls.append((path, body, hdr))
+        name = path.rsplit("/", 1)[-1]
+        if path == "/functions/v1/notify":
+            return _Resp(b'{"sent":1}')
+        if name == "mac_report_decision":
+            row = dict(body["p_decision"], id=f"r{len(self.rows)}", status="pending")
+            self.rows.append(row)
+            return _Resp(json.dumps(row["id"]).encode())
+        if name == "mac_list_decisions":
+            out = [r for r in self.rows if (body["p_head"] is None or r["head"] == body["p_head"])
+                   and (body["p_status"] is None or r["status"] == body["p_status"])]
+            return _Resp(json.dumps(out).encode())
+        if name == "mac_set_result":
+            patch = dict(body["p_patch"])
+            expect = patch.pop("expect_status", None)
+            for r in self.rows:
+                if r["id"] == body["p_id"] and (expect is None or r["status"] == expect):
+                    r.update(patch)
+                    return _Resp(json.dumps(r).encode())
+            return _Resp(b"null")
+        if name == "mac_upsert_session":
+            return _Resp(b"")
+        raise AssertionError(path)
+
+    def rpc(self, name):
+        return [c for c in self.calls if c[0].endswith("/" + name)]
+
+
+class KeyApiTest(unittest.TestCase):
+    def setUp(self):
+        self.http = RpcHttp()
+        self.api = n.make_api({"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_ANON_KEY": "anon",
+                               "NANGNANG_SPACE_KEY": "mk", "NANGNANG_SPACE_ID": "ignored"}, opener=self.http)
+        self.q = lambda *_: None
+
+    def test_make_api_picks_mode(self):
+        self.assertIsInstance(self.api, n.KeyApi)
+        svc = n.make_api({"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_SERVICE_KEY": "s",
+                          "NANGNANG_SPACE_ID": "sp"})
+        self.assertNotIsInstance(svc, n.KeyApi)
+        self.assertEqual(svc.space_id, "sp")
+        with self.assertRaises(SystemExit):
+            n.make_api({"NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_SPACE_KEY": "mk"})  # anon 없음
+
+    def test_report_uses_rpc_and_notify_header(self):
+        n.report_text(self.api, NOTES, 7, out=self.q)
+        (path, body, hdr), = self.http.rpc("mac_report_decision")
+        self.assertEqual(body["p_key"], "mk")
+        self.assertEqual(body["p_decision"]["no"], 7)
+        self.assertNotIn("space_id", body["p_decision"])
+        self.assertEqual(hdr["authorization"], "Bearer anon")
+        notify = [c for c in self.http.calls if c[0] == "/functions/v1/notify"][0]
+        self.assertEqual(notify[2]["x-nangnang-key"], "mk")
+        self.assertEqual(notify[1], {"decision_id": "r0"})
+        # 두 번째 report는 list로 중복 확인 → 안 넣음
+        n.report_text(self.api, NOTES, 7, out=self.q)
+        self.assertEqual(len(self.http.rpc("mac_report_decision")), 1)
+
+    def test_watch_delivers_once_with_expect_status(self):
+        n.report_text(self.api, NOTES, 7, out=self.q)
+        self.http.rows[0].update(status="answered", choice="①")
+        sent = []
+        send = lambda surface, text: sent.append(text)
+        self.assertEqual(n.deliver_once(self.api, "s", "N", send=send, out=self.q), 1)
+        self.assertEqual(n.deliver_once(self.api, "s", "N", send=send, out=self.q), 0)
+        self.assertEqual(sent, ["결재#7 ①"])
+        patch = self.http.rpc("mac_set_result")[0][1]["p_patch"]
+        self.assertEqual((patch["status"], patch["expect_status"]), ("delivered", "answered"))
+        # 다른 쪽이 먼저 바꾼 경우: null → 빈 목록
+        self.assertEqual(self.api.transition("r0", "answered", {"status": "delivered"}), [])
+
+    def test_send_failure_reverts(self):
+        n.report_text(self.api, NOTES, 7, out=self.q)
+        self.http.rows[0].update(status="answered", choice="①")
+
+        def boom(*_):
+            raise RuntimeError("cmux")
+        n.deliver_once(self.api, "s", "N", send=boom, out=self.q)
+        self.assertEqual(self.http.rows[0]["status"], "answered")
+
+    def test_result_and_session(self):
+        n.report_text(self.api, NOTES, 7, out=self.q)
+        n.cmd_result(self.api, 7, "끝", head="N", out=self.q)
+        self.assertEqual((self.http.rows[0]["status"], self.http.rows[0]["result"]), ("done", "끝"))
+        n.cmd_register(self.api, "P", "설명", head="N", out=self.q)
+        (path, body, _), = self.http.rpc("mac_upsert_session")
+        self.assertEqual(body, {"p_key": "mk", "p_head": "N", "p_project": "P", "p_desc": "설명",
+                                "p_state": "working"})
+        t = [0.0]
+        beat = n.Heartbeat(self.api, "N", out=self.q, clock=lambda: t[0])
+        self.assertTrue(beat.tick())
+        hb = self.http.rpc("mac_upsert_session")[-1][1]
+        self.assertIsNone(hb["p_project"])  # 주기 신호는 project·설명 안 보냄
+
+    def test_init_saves_mac_key_without_printing(self):
+        class Http(SpaceHttp):
+            def __call__(self, req, timeout):
+                if urllib.parse.urlsplit(req.full_url).path == "/rest/v1/rpc/create_space":
+                    return _Resp(json.dumps({"id": "sp-1", "token": "t" * 32, "mac_key": "SECRETKEY"}).encode())
+                return super().__call__(req, timeout)
+        d = tempfile.mkdtemp()
+        env_path = os.path.join(d, ".env")
+        msgs, environ = [], {}
+        api = n.Api("https://x", "svc", opener=Http())
+        n.cmd_init(api, pin="1234", env_path=env_path, environ=environ, out=msgs.append)
+        with open(env_path) as f:
+            self.assertIn("NANGNANG_SPACE_KEY=SECRETKEY", f.read())
+        self.assertFalse(any("SECRETKEY" in m for m in msgs))
+        self.assertEqual(environ["NANGNANG_SPACE_KEY"], "SECRETKEY")
+        import shutil
+        shutil.rmtree(d)
+
+    def test_start_accepts_space_key_mode(self):
+        d = tempfile.mkdtemp()
+        notes = os.path.join(d, "n.md")
+        open(notes, "w").close()
+        env = {"XDG_CONFIG_HOME": d, "NANGNANG_SUPABASE_URL": "https://x", "NANGNANG_ANON_KEY": "a",
+               "NANGNANG_SPACE_KEY": "mk", "NANGNANG_HEAD_SURFACE": "s"}
+        spawned = []
+        n.cmd_start(notes, "N", environ=env, spawn=lambda c, **k: spawned.append(c) or FakeProc(1),
+                    alive=lambda p: False, out=self.q)
+        self.assertEqual(len(spawned), 1)
+        del env["NANGNANG_ANON_KEY"]
+        os.remove(os.path.join(d, "nangnang", "N.pid"))
+        with self.assertRaises(SystemExit):
+            n.cmd_start(notes, "N", environ=env, spawn=lambda c, **k: FakeProc(2), alive=lambda p: False,
+                        out=self.q)
+        import shutil
+        shutil.rmtree(d)
+
+
 if __name__ == "__main__":
     unittest.main()
