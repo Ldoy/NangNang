@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nangnang as n  # noqa: E402
@@ -288,6 +289,94 @@ class ApiTest(unittest.TestCase):
             ["cmux", "send", "--surface", "surface:3", "--", "결재#7 ①"],
             ["cmux", "send-key", "--surface", "surface:3", "Enter"],
         ])
+
+
+class FakeHttp:
+    """urlopen 대신 쓰는 가짜 HTTP. sessions가 없으면(table=False) 404."""
+
+    def __init__(self, pending=(), table=True):
+        self.pending = list(pending)
+        self.table = table
+        self.calls = []
+
+    def __call__(self, req, timeout):
+        import urllib.error
+        url = urllib.parse.urlsplit(req.full_url)
+        q = dict(urllib.parse.parse_qsl(url.query))
+        body = json.loads(req.data) if req.data else None
+        self.calls.append((req.get_method(), url.path, q, req.get_header("Prefer"), body))
+        if url.path == "/rest/v1/sessions":
+            if not self.table:
+                raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, io.BytesIO(b'{"code":"PGRST205"}'))
+            return _Resp(b"")
+        if url.path == "/rest/v1/decisions":
+            head = q.get("head", "eq.").split(".", 1)[1]
+            rows = [{"id": "x"}] if head in self.pending else []
+            return _Resp(json.dumps(rows).encode())
+        return _Resp(b"[]")
+
+    def session_posts(self):
+        return [c for c in self.calls if c[1] == "/rest/v1/sessions"]
+
+
+class _Resp(io.BytesIO):
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class SessionTest(unittest.TestCase):
+    def api(self, **kw):
+        self.http = FakeHttp(**kw)
+        return n.Api("https://x.supabase.co", "k", opener=self.http)
+
+    def test_register_upsert_working(self):
+        n.cmd_register(self.api(), "NangNang", "냥냥 v1", head="N", out=lambda *_: None)
+        (method, path, q, prefer, body), = self.http.session_posts()
+        self.assertEqual((method, q.get("on_conflict")), ("POST", "head"))
+        self.assertIn("resolution=merge-duplicates", prefer)
+        self.assertEqual({k: body[k] for k in ("head", "project", "description", "state")},
+                         {"head": "N", "project": "NangNang", "description": "냥냥 v1", "state": "working"})
+        self.assertTrue(body["last_seen"].endswith("Z"))
+
+    def test_heartbeat_waiting_and_every_60s(self):
+        t = [0.0]
+        beat = n.Heartbeat(self.api(pending=["N"]), "N", out=lambda *_: None, clock=lambda: t[0])
+        self.assertTrue(beat.tick())
+        t[0] = 30
+        self.assertFalse(beat.tick())
+        t[0] = 61
+        self.assertTrue(beat.tick())
+        posts = self.http.session_posts()
+        self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0][4]["state"], "waiting")
+        self.assertNotIn("project", posts[0][4])  # 주기 신호는 project·description을 덮지 않음
+
+    def test_heartbeat_missing_table_warns_once(self):
+        msgs, t = [], [0.0]
+        beat = n.Heartbeat(self.api(table=False), "N", out=msgs.append, clock=lambda: t[0])
+        for i in range(3):
+            t[0] = i * 61
+            self.assertFalse(beat.tick())
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("404", msgs[0])
+
+    def test_watch_once_beats_and_delivers_despite_404(self):
+        msgs = []
+        api = self.api(table=False)
+        n.cmd_watch(api, "s", head="N", once=True, out=msgs.append)
+        self.assertEqual(len(self.http.session_posts()), 1)
+        self.assertTrue(any(c[1] == "/rest/v1/decisions" and c[2].get("status") == "eq.answered"
+                            for c in self.http.calls))
+
+    def test_no_head_no_beat(self):
+        beat = n.Heartbeat(self.api(), None, out=lambda *_: None)
+        self.assertFalse(beat.tick())
+        self.assertEqual(self.http.calls, [])
 
 
 if __name__ == "__main__":
