@@ -28,3 +28,42 @@ begin
   raise notice 'ok: create_space_public + mac_list_decisions';
 end;
 $$;
+
+-- 3) 비공개 채널(0013): 멤버가 아니면 그 공간 topic의 realtime.messages를 0행, join_space_channel 뒤에는 받음. anon은 join 못 함
+do $$
+declare
+  v jsonb;
+  v_channel text;
+  v_topic text;
+  v_uid uuid := gen_random_uuid();
+  v_n int;
+begin
+  v := public.create_space_public('1234');
+  v_channel := (select channel from public.spaces where id = (v->>'id')::uuid);
+  v_topic := 'space:' || v_channel;
+  insert into auth.users (id) values (v_uid);
+  insert into realtime.messages (topic, extension, event, private) values (v_topic, 'broadcast', 'changed', true);
+  perform set_config('realtime.topic', v_topic, true);
+  perform set_config('request.jwt.claim.sub', v_uid::text, true);
+
+  set local role authenticated;
+  select count(*) into v_n from realtime.messages;
+  if v_n <> 0 then raise exception '멤버가 아닌데 realtime.messages %행 보임', v_n; end if;
+
+  if public.join_space_channel(v->>'token', '1234') <> v_channel then
+    raise exception 'join_space_channel 채널이 다름';
+  end if;
+  select count(*) into v_n from realtime.messages;
+  if v_n <> 1 then raise exception '멤버인데 realtime.messages %행', v_n; end if;
+
+  reset role;
+  set local role anon;
+  begin
+    perform public.join_space_channel(v->>'token', '1234');
+    raise exception 'anon이 join_space_channel을 부름';
+  exception when insufficient_privilege then
+    null;
+  end;
+  raise notice 'ok: 비공개 채널 멤버만 받음 + anon join 거부';
+end;
+$$;
