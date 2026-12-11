@@ -42,7 +42,14 @@ nangnang --help
 ```
 
 python3 3.9+, no dependencies. You can also run `python3 mac/nangnang.py …` straight from the repo.
-<!-- npx one-liner: add here after N3 PR #41 is merged -->
+
+Or use **npx** (Node 18+, it runs the same python3 inside). It is not on npm yet, so build the package from the repo. Pick either pipx or npx.
+
+```bash
+cd npm && npm pack && npx ./nangnang-*.tgz --help
+```
+
+Once it is published, `npx nangnang --help` works directly. See [npm/README.md](npm/README.md).
 
 ### 2. Create your space (`nangnang init`)
 

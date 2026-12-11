@@ -32,8 +32,8 @@ export const CONTENT = {
     steps: [
       {
         title: "맥에 설치",
-        text: "python3 3.9 이상이면 됩니다(의존성 없음).",
-        code: "pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'",
+        text: "python3 3.9 이상이면 됩니다(의존성 없음). pipx와 npx 중 하나만 고르세요. npx는 Node 18 이상이고, 아직 npm에 올리지 않아 저장소를 받은 폴더에서 패키지를 만들어 씁니다.",
+        code: "pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'\n# 또는 npx (저장소 폴더에서)\ncd npm && npm pack && npx ./nangnang-*.tgz --help",
       },
       {
         title: "내 공간 만들기",
@@ -92,8 +92,8 @@ export const CONTENT = {
     steps: [
       {
         title: "Install on your Mac",
-        text: "Needs python3 3.9+ (no dependencies).",
-        code: "pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'",
+        text: "Needs python3 3.9+ (no dependencies). Pick either pipx or npx. npx needs Node 18+; it is not on npm yet, so build the package inside a clone of the repo.",
+        code: "pipx install 'git+https://github.com/Ldoy/NangNang#subdirectory=mac'\n# or npx (inside the repo folder)\ncd npm && npm pack && npx ./nangnang-*.tgz --help",
       },
       {
         title: "Create your space",

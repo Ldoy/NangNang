@@ -41,7 +41,14 @@ nangnang --help
 ```
 
 python3 3.9 이상, 의존성 없음. 저장소에서 바로 `python3 mac/nangnang.py …`로 써도 됩니다.
-<!-- npx 한 줄 설치: N3 PR #41 머지 뒤 여기에 추가 -->
+
+또는 **npx**(Node 18 이상, 안에서 같은 python3 사용). 아직 npm에 올리지 않아 저장소에서 패키지를 만들어 씁니다. pipx와 npx 중 하나만 고르세요.
+
+```bash
+cd npm && npm pack && npx ./nangnang-*.tgz --help
+```
+
+npm에 올린 뒤에는 `npx nangnang --help`로 바로 씁니다. 자세한 건 [npm/README.md](npm/README.md).
 
 ### 2. 내 공간 만들기 (`nangnang init`)
 
