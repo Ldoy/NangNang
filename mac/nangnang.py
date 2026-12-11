@@ -16,6 +16,11 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       status=answered 조건부 update로 먼저 차지하므로 watch가 둘이어도 한 번만 들어간다.
       입력이 실패하면 answered로 되돌려 다음 차례에 다시 시도한다.
       맥이 꺼져 있던 동안 밀린 answered도 켜면 모두 전달한다. --once는 한 번만 보고 끝.
+      헤드(--head 또는 NANGNANG_HEAD)를 알면 60초마다 sessions에 last_seen·state 신호를 보낸다.
+      신호가 실패해도(테이블 없음 등) 경고는 처음 한 번만 내고 전달은 계속한다.
+
+  python3 mac/nangnang.py register [--head N] --project <이름> --desc '<한 줄>'
+      sessions에 이 헤드를 등록(upsert, 처음 한 번). state는 대기 중 결정이 있으면 waiting, 없으면 working.
 
   python3 mac/nangnang.py result <결재번호> '<한 줄>' [--head N]
       그 결재를 status=done으로 바꾸고 result를 기록한 뒤 notify로 '✅ <한 줄>' 푸시를 보낸다
@@ -175,6 +180,16 @@ class Api:
             raise RuntimeError(f"{method} {path.split('?')[0]} → HTTP {e.code}: {detail}") from None
         return json.loads(raw) if raw else None
 
+    # sessions (v1.1)
+    def upsert_session(self, row):
+        """POST + merge-duplicates: 보낸 칸만 덮고 나머지(project 등)는 그대로."""
+        return self.request("POST", "/rest/v1/sessions?on_conflict=head", row,
+                            prefer="resolution=merge-duplicates,return=minimal")
+
+    def has_pending(self, head):
+        q = urllib.parse.urlencode({"head": f"eq.{head}", "status": "eq.pending", "select": "id", "limit": "1"})
+        return bool(self.request("GET", f"/rest/v1/decisions?{q}"))
+
     # decisions
     def find(self, head, no):
         q = urllib.parse.urlencode({"head": f"eq.{head}", "no": f"eq.{no}", "select": "id,status"})
@@ -282,10 +297,42 @@ def deliver_once(api, surface, head=None, send=cmux_send, out=print):
     return count
 
 
-def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print):
+def session_row(api, head, **extra):
+    state = "waiting" if api.has_pending(head) else "working"
+    return dict(extra, head=head, state=state, last_seen=now_iso())
+
+
+class Heartbeat:
+    """watch의 주기 신호. 실패는 처음 한 번만 경고하고 삼킨다."""
+
+    def __init__(self, api, head, every=60.0, out=print, clock=time.monotonic):
+        self.api, self.head, self.every, self.out, self.clock = api, head, every, out, clock
+        self.last = None
+        self.warned = False
+
+    def tick(self):
+        if not self.head:
+            return False
+        now = self.clock()
+        if self.last is not None and now - self.last < self.every:
+            return False
+        self.last = now
+        try:
+            self.api.upsert_session(session_row(self.api, self.head))
+            return True
+        except Exception as e:
+            if not self.warned:
+                self.warned = True
+                self.out(f"⚠ 세션 신호 실패(계속 전달함, 이 경고는 한 번만): {e}")
+            return False
+
+
+def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print, beat=None):
     if not surface:
         raise SystemExit("NANGNANG_HEAD_SURFACE가 필요합니다(cmux surface ref)")
+    beat = beat or Heartbeat(api, head or os.environ.get("NANGNANG_HEAD"), out=out)
     while True:
+        beat.tick()
         try:
             deliver_once(api, surface, head, out=out)
         except Exception as e:
@@ -295,6 +342,14 @@ def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print):
         if once:
             return
         time.sleep(interval)
+
+
+def cmd_register(api, project, desc, head=None, out=print):
+    head = resolve_head(head)
+    row = session_row(api, head, project=project, description=desc)
+    api.upsert_session(row)
+    out(f"등록: 헤드 {head} · {project} · {row['state']}")
+    return row
 
 
 def cmd_result(api, no, text, head=None, out=print):
@@ -331,6 +386,10 @@ def main(argv=None):
     w.add_argument("--once", action="store_true")
     w.add_argument("--head")
     w.add_argument("--interval", type=float, default=float(os.environ.get("NANGNANG_POLL", "3")))
+    g = sub.add_parser("register")
+    g.add_argument("--head")
+    g.add_argument("--project", required=True)
+    g.add_argument("--desc", required=True)
     s = sub.add_parser("result")
     s.add_argument("no", type=int)
     s.add_argument("text")
@@ -343,6 +402,8 @@ def main(argv=None):
             cmd_report(api, a.notes, a.no, a.head, a.force)
         elif a.cmd == "watch":
             cmd_watch(api, os.environ.get("NANGNANG_HEAD_SURFACE"), a.head, a.once, a.interval)
+        elif a.cmd == "register":
+            cmd_register(api, a.project, a.desc, a.head)
         else:
             cmd_result(api, a.no, a.text, a.head)
     except (ParseError, RuntimeError) as e:
