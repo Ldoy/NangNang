@@ -18,6 +18,9 @@ Open the personal link (`/s/…`) that `nangnang init` gives you on your phone, 
 <img src="public/demo/v1-feed.gif" width="240" alt="Filtering by head chip, Later, and confirming (fake data)"><br>
 Filter by head chip → 'Later' → confirm → work resumes and finishes (fake data; the UI shown is Korean)
 
+<img src="public/demo/v1-resume.gif" width="480" alt="Pick on the phone, the Mac terminal carries on (fake data)"><br>
+Confirm ① on the phone → the Mac terminal prints the `전달` (delivered) line and the work carries on → finished with `result` (fake mode, demo terminal; UI in Korean)
+
 When you run several AI coding sessions at once, NangNang pings your phone only at the moments a human has to decide.
 Pick an option on the card and the answer is typed straight into the original Mac session, so the work keeps going.
 (Built for Supabase Builder Day)
