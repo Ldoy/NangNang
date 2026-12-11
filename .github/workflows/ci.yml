@@ -12,6 +12,15 @@ permissions:
 jobs:
   web:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres  # CI 컨테이너 전용(시크릿 아님)
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,6 +42,20 @@ jobs:
           else
             echo "supabase/functions/notify 없음 — 건너뜀"
           fi
+      - name: 마이그레이션 차례 적용 검사 (supabase/migrations 있을 때만)
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          PGDATABASE: postgres
+        run: |
+          if [ ! -d supabase/migrations ]; then echo "supabase/migrations 없음 — 건너뜀"; exit 0; fi
+          psql -q -v ON_ERROR_STOP=1 -f supabase/tests/ci-bootstrap.sql
+          for f in $(ls supabase/migrations/*.sql | sort); do
+            echo "적용: $f"
+            psql -q -v ON_ERROR_STOP=1 -f "$f"
+          done
+          psql -v ON_ERROR_STOP=1 -f supabase/tests/ci-smoke.sql
 
   mac:
     runs-on: ubuntu-latest
