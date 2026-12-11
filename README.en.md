@@ -6,14 +6,23 @@
 
 **Build a seamless workflow.** — Your head session's decisions arrive as phone cards; answer, and work resumes on your Mac.
 
+## v1 — many heads on one screen + your personal link
+
+Decisions from several heads gather on one screen, grouped by head, with chips to filter. Push a card that can wait to the back with 'Later'.
+Open the personal link (`/s/…`) that `nangnang init` gives you on your phone, enter the PIN once, and you see only your own space's decisions.
+
+| Session feed | Personal link |
+|---|---|
+| <img src="public/demo/v1-feed.png" width="240" alt="Session feed with several heads"> | <img src="public/demo/v1-space.png" width="240" alt="Personal link PIN screen"> |
+
 When you run several AI coding sessions at once, NangNang pings your phone only at the moments a human has to decide.
 Pick an option on the card and the answer is typed straight into the original Mac session, so the work keeps going.
 (Built for Supabase Builder Day)
 
 - About page: `/guide/en` (Korean: `/guide`)
-- Demo: the four shots below
+- Demo: the v1 screens above, the four v0 shots below
 
-## Demo
+## v0 demo (four shots)
 
 | ① | ② | ③ | ④ |
 |---|---|---|---|
