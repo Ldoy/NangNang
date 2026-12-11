@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import styles from "@/app/page.module.css";
 import { isFakeMode, supabase } from "@/lib/supabase";
-import { localizeFake, makeFakeDecisions } from "@/lib/fake";
-import type { Decision, DecisionStatus } from "@/lib/types";
+import { FAKE_RESULT, makeFakeDecisions, makeFakeSessions, type DemoScene } from "@/lib/fake";
+import type { Decision, DecisionStatus, Session } from "@/lib/types";
 import { PinGate, clearPin, pinStore } from "./PinGate";
 import { PushButton } from "./PushButton";
+import { SessionFeed, SessionLine } from "./SessionFeed";
 import { errText, useLang, useT, type Dict } from "@/lib/i18n";
-
 const STATUS: Record<DecisionStatus, { emoji: string; step: number }> = {
   pending: { emoji: "⏳", step: 0 },
   answered: { emoji: "📨", step: 1 },
@@ -31,35 +31,74 @@ function upsert(list: Decision[], row: Decision): Decision[] {
   return next;
 }
 
+/** ?demo=1 | ?demo=3 → 연결이 있어도 가짜 장면(캡처용). 0 = 아님 */
+function readDemo(): number {
+  const v = new URLSearchParams(window.location.search).get("demo");
+  return v === "3" ? 3 : v === "1" ? 1 : 0;
+}
+
+// 지금 시각(30초마다). 서버 렌더에선 0 → 사전 렌더에 시각이 박히지 않게
+let nowCache = 0;
+let startedAt = 0;
+const nowStore = {
+  subscribe(cb: () => void) {
+    const id = setInterval(() => {
+      nowCache = Date.now();
+      cb();
+    }, 30000);
+    return () => clearInterval(id);
+  },
+  get() {
+    if (!nowCache) nowCache = startedAt = Date.now();
+    return nowCache;
+  },
+  getServer: () => 0,
+};
+
 export function DecisionApp() {
-  const pin = useSyncExternalStore(pinStore.subscribe, pinStore.get, pinStore.getServer); // null = 서버 렌더
+  const storedPin = useSyncExternalStore(pinStore.subscribe, pinStore.get, pinStore.getServer); // null = 서버 렌더
   const urlId = useSyncExternalStore(noopSubscribe, readUrlId, () => null);
+  const demo = useSyncExternalStore(noopSubscribe, readDemo, () => 0);
+  const fake = isFakeMode || demo > 0;
+  const scene: DemoScene = demo === 3 ? 3 : 1;
+  const client = demo > 0 ? null : supabase;
+  const pin = storedPin === null ? null : demo > 0 ? "demo" : storedPin;
   const t = useT();
   const lang = useLang();
-  const [decisions, setDecisions] = useState<Decision[]>(() => (isFakeMode ? makeFakeDecisions(lang) : []));
-  const [loading, setLoading] = useState(!isFakeMode);
+  const now = useSyncExternalStore(nowStore.subscribe, nowStore.get, nowStore.getServer);
+  const mountedAt = startedAt || now;
+  const [decisions, setDecisions] = useState<Decision[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [fakePatch, setFakePatch] = useState<Record<string, Partial<Decision>>>({});
+  const [loaded, setLoaded] = useState(false);
   const [picked, setPicked] = useState<string | null | undefined>(undefined); // undefined = ?id= 따름
   const selectedId = picked === undefined ? urlId : picked;
   const [skipped, setSkipped] = useState<string[]>([]);
   const [choices, setChoices] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState(false);
+  const [sendingId, setSendingId] = useState<string | null>(null);
   const [err, setErr] = useState<{ id: string; msg: string } | null>(null);
 
   // 처음 불러오기 + Realtime
   useEffect(() => {
-    if (!pin || !supabase) return;
-    const client = supabase;
+    if (!pin || !client) return;
     let alive = true;
     client
       .from("decisions")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(30)
+      .limit(50)
       .then(({ data, error }) => {
         if (!alive) return;
         if (error) setErr({ id: "", msg: error.message });
         else setDecisions((data ?? []) as Decision[]);
-        setLoading(false);
+        setLoaded(true);
+      });
+    // sessions(계약 v1.1)는 원격에 없을 수 있음 → 실패하면 조용히 생략
+    client
+      .from("sessions")
+      .select("*")
+      .then(({ data, error }) => {
+        if (alive && !error) setSessions((data ?? []) as Session[]);
       });
     const channel = client
       .channel("decisions-live")
@@ -67,22 +106,43 @@ export function DecisionApp() {
         if (payload.eventType === "DELETE") return;
         setDecisions((list) => upsert(list, payload.new as Decision));
       })
+      .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, (payload) => {
+        if (payload.eventType === "DELETE") return;
+        const row = payload.new as Session;
+        setSessions((list) => [row, ...list.filter((x) => x.head !== row.head)]);
+      })
       .subscribe();
     return () => {
       alive = false;
       client.removeChannel(channel);
     };
-  }, [pin]);
+  }, [pin, client]);
 
-  const shown = useMemo(
-    () => (isFakeMode ? decisions.map((d) => localizeFake(d, lang)) : decisions),
-    [decisions, lang],
+  const shown = useMemo(() => {
+    if (!fake) return decisions;
+    return makeFakeDecisions(lang, scene, mountedAt).map((d) => {
+      const p = fakePatch[d.id];
+      if (!p) return d;
+      return { ...d, ...p, result: p.result ? FAKE_RESULT[lang] : d.result };
+    });
+  }, [fake, decisions, lang, scene, mountedAt, fakePatch]);
+
+  const shownSessions = useMemo(
+    () => (fake ? makeFakeSessions(lang, scene, mountedAt) : sessions),
+    [fake, sessions, lang, scene, mountedAt],
   );
 
   const pending = useMemo(
     () => shown.filter((d) => d.status === "pending" && !skipped.includes(d.id)),
     [shown, skipped],
   );
+
+  const heads = useMemo(() => {
+    const set = new Set<string>();
+    shown.forEach((d) => set.add(d.head ?? ""));
+    return [...set];
+  }, [shown]);
+  const multi = heads.length > 1;
 
   const current = useMemo(() => {
     if (selectedId) {
@@ -92,66 +152,79 @@ export function DecisionApp() {
     return pending[pending.length - 1] ?? shown[0] ?? null; // 오래된 대기부터
   }, [shown, pending, selectedId]);
 
-  // 고른 게 없으면 추천 선택지가 기본
-  const rec = current?.options?.find((o) => o.recommended) ?? current?.options?.[0];
-  const choice = current ? (choices[current.id] ?? current.choice ?? rec?.key ?? null) : null;
-  const error = err && (err.id === "" || err.id === current?.id) ? err.msg : "";
+  const choiceOf = (d: Decision) => {
+    const rec = d.options?.find((o) => o.recommended) ?? d.options?.[0];
+    return choices[d.id] ?? d.choice ?? rec?.key ?? null;
+  };
+  const errorOf = (d: Decision) => (err && (err.id === "" || err.id === d.id) ? errText(t, err.msg) : "");
 
-  const fakeResult = t.fakeResult;
   const fakeAdvance = useCallback((id: string) => {
     const set = (patch: Partial<Decision>) =>
-      setDecisions((list) => list.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+      setFakePatch((m) => ({ ...m, [id]: { ...m[id], ...patch } }));
     setTimeout(() => set({ status: "delivered", delivered_at: new Date().toISOString() }), 2000);
-    setTimeout(() => set({ status: "done", result: fakeResult }), 4500);
-  }, [fakeResult]);
+    setTimeout(() => set({ status: "done", result: "done" }), 4500);
+  }, []);
 
-  async function confirm() {
-    if (!current || !choice || !pin) return;
-    setSending(true);
+  async function confirm(d: Decision) {
+    const choice = choiceOf(d);
+    if (!choice || !pin) return;
+    setSendingId(d.id);
     setErr(null);
     try {
-      if (!supabase) {
-        setDecisions((list) =>
-          list.map((d) =>
-            d.id === current.id
-              ? { ...d, status: "answered", choice, answered_at: new Date().toISOString() }
-              : d,
-          ),
-        );
-        fakeAdvance(current.id);
+      if (!client) {
+        setFakePatch((m) => ({
+          ...m,
+          [d.id]: { status: "answered", choice, answered_at: new Date().toISOString() },
+        }));
+        fakeAdvance(d.id);
       } else {
-        const { error } = await supabase.rpc("answer_decision", {
-          p_id: current.id,
-          p_choice: choice,
-          p_pin: pin,
-        });
+        const { error } = await client.rpc("answer_decision", { p_id: d.id, p_choice: choice, p_pin: pin });
         if (error) {
           if (/pin/i.test(error.message)) clearPin();
           throw new Error(error.message);
         }
         setDecisions((list) =>
-          list.map((d) => (d.id === current.id && d.status === "pending" ? { ...d, status: "answered", choice } : d)),
+          list.map((x) => (x.id === d.id && x.status === "pending" ? { ...x, status: "answered", choice } : x)),
         );
       }
-      setPicked(current.id);
+      if (!multi) setPicked(d.id);
     } catch (e) {
-      setErr({ id: current.id, msg: e instanceof Error ? e.message : String(e) });
+      setErr({ id: d.id, msg: e instanceof Error ? e.message : String(e) });
     } finally {
-      setSending(false);
+      setSendingId(null);
     }
   }
 
   if (pin === null) return null;
   if (!pin) return <PinGate />;
 
+  const loading = !fake && !loaded;
+  const cardProps = (d: Decision) => ({
+    t,
+    d,
+    choice: choiceOf(d),
+    setChoice: (k: string) => setChoices((c) => ({ ...c, [d.id]: k })),
+    sending: sendingId === d.id,
+    error: errorOf(d),
+    onConfirm: () => confirm(d),
+  });
+
   return (
     <>
-      {isFakeMode && <p className={styles.fakeBadge}>{t.fakeBadge}</p>}
+      {fake && <p className={styles.fakeBadge}>{demo > 0 ? t.demoBadge : t.fakeBadge}</p>}
 
       {loading ? (
         <section className={styles.card}>
           <p className={styles.muted}>{t.loading}</p>
         </section>
+      ) : multi ? (
+        <SessionFeed
+          t={t}
+          decisions={shown}
+          sessions={shownSessions}
+          now={now}
+          renderCard={(d) => <DecisionCard key={d.id} {...cardProps(d)} />}
+        />
       ) : !current ? (
         <section className={styles.card}>
           <p className={styles.cat} aria-hidden>
@@ -161,22 +234,19 @@ export function DecisionApp() {
           <p className={styles.muted}>{t.emptySub}</p>
         </section>
       ) : (
-        <DecisionCard
-          t={t}
-          d={current}
-          choice={choice}
-          setChoice={(k) => setChoices((c) => ({ ...c, [current.id]: k }))}
-          sending={sending}
-          error={error ? errText(t, error) : ""}
-          onConfirm={confirm}
-          onLater={() => {
-            setSkipped((s) => [...s, current.id]);
-            setPicked(null);
-          }}
-        />
+        <>
+          <SessionLine t={t} head={current.head} sessions={shownSessions} now={now} />
+          <DecisionCard
+            {...cardProps(current)}
+            onLater={() => {
+              setSkipped((s) => [...s, current.id]);
+              setPicked(null);
+            }}
+          />
+        </>
       )}
 
-      {pending.filter((d) => d.id !== current?.id).length > 0 && (
+      {!multi && pending.filter((d) => d.id !== current?.id).length > 0 && (
         <section className={styles.queue}>
           <h3 className={styles.queueTitle}>{t.queue(pending.length)}</h3>
           {pending
@@ -189,12 +259,12 @@ export function DecisionApp() {
         </section>
       )}
 
-      <PushButton pin={pin} />
+      {demo === 0 && <PushButton pin={pin} />}
     </>
   );
 }
 
-function DecisionCard({
+export function DecisionCard({
   t,
   d,
   choice,
@@ -211,7 +281,7 @@ function DecisionCard({
   sending: boolean;
   error: string;
   onConfirm: () => void;
-  onLater: () => void;
+  onLater?: () => void;
 }) {
   const st = STATUS[d.status] ?? STATUS.pending;
   const open = d.status === "pending";
@@ -254,7 +324,7 @@ function DecisionCard({
               <label key={o.key} className={`${styles.option} ${choice === o.key ? styles.optionOn : ""}`}>
                 <input
                   type="radio"
-                  name="choice"
+                  name={`choice-${d.id}`}
                   value={o.key}
                   checked={choice === o.key}
                   onChange={() => setChoice(o.key)}
@@ -270,9 +340,11 @@ function DecisionCard({
             <button className={styles.primary} onClick={onConfirm} disabled={!choice || sending}>
               {sending ? t.sending : t.confirm(choice ?? "")}
             </button>
-            <button className={styles.ghost} onClick={onLater} disabled={sending}>
-              {t.later}
-            </button>
+            {onLater && (
+              <button className={styles.ghost} onClick={onLater} disabled={sending}>
+                {t.later}
+              </button>
+            )}
           </div>
         </>
       ) : (

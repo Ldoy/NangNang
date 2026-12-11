@@ -282,3 +282,77 @@
 .langOff {
   color: var(--muted);
 }
+
+/* v1.0 세션 피드 */
+.chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 2px solid var(--line);
+  background: var(--card);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chipOn {
+  background: var(--soft);
+  border-color: var(--muted);
+}
+.badge {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--err);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+}
+.headSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sessLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 15px;
+}
+.sessState {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+}
+.st_working {
+  color: var(--ok);
+}
+.st_waiting {
+  color: var(--err);
+}
+.recent {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.recent > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.recent[open] > :not(summary) {
+  margin-bottom: 12px;
+}
