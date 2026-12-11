@@ -15,6 +15,9 @@ English: [README.en.md](README.en.md)
 |---|---|
 | <img src="public/demo/v1-feed.png" width="240" alt="여러 헤드 세션 피드"> | <img src="public/demo/v1-space.png" width="240" alt="개인 링크 PIN 화면"> |
 
+<img src="public/demo/v1-feed.gif" width="240" alt="헤드 칩으로 거르기, 나중에, 확정까지 (가짜 데이터)"><br>
+헤드 칩으로 거르기 → '나중에' → 확정 → 작업 재개·완료 (가짜 데이터)
+
 여러 AI 개발 작업을 동시에 돌릴 때, 사람이 직접 판단해야 하는 순간에만 고양이가 폰으로 보고하고,
 카드에서 고르면 맥의 원래 세션에 답이 들어가 작업이 이어지게 해주는 도구입니다. (Supabase 빌더데이 출품작)
 
