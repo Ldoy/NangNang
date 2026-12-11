@@ -33,3 +33,22 @@ jobs:
           else
             echo "mac/ 없음 — 건너뜀"
           fi
+      - name: pip 설치 확인 (nangnang --help)
+        if: hashFiles('mac/pyproject.toml') != ''
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q ./mac
+          "$RUNNER_TEMP/venv/bin/nangnang" --help
+      - uses: actions/setup-node@v4
+        if: hashFiles('npm/package.json') != ''
+        with:
+          node-version: 22
+      - name: npx 설치 확인 (npm pack → npx --help)
+        if: hashFiles('npm/package.json') != ''
+        run: |
+          cd npm
+          npm pack --silent
+          mkdir -p "$RUNNER_TEMP/npx"
+          cp nangnang-*.tgz "$RUNNER_TEMP/npx/"
+          cd "$RUNNER_TEMP/npx"
+          npx --yes ./nangnang-*.tgz --help
