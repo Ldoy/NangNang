@@ -50,6 +50,26 @@ NANGNANG_HEAD=N             # 선택
 - 링크 `<NANGNANG_SITE_URL>/s/<토큰>`(기본 `https://nangnang.vercel.app`)과 PIN은 **그때 한 번만** 보입니다. PIN은 어디에도 저장하지 않습니다.
 - 그 뒤로는 `NANGNANG_SPACE_ID`가 있으면 report·register·watch가 그 공간에만 씁니다.
 
+## 공간 키 방식 (service role 키 없이)
+
+`NANGNANG_SPACE_KEY`가 있으면 CLI는 service role 키 대신 **anon 키 + 공간 키**로 서버 함수만 부릅니다.
+
+```
+NANGNANG_SUPABASE_URL=…
+NANGNANG_ANON_KEY=…        # 공개돼도 되는 anon 키
+NANGNANG_SPACE_KEY=…       # init이 적음(화면에 안 보임). 이 공간에만 쓸 수 있음
+```
+
+| 하는 일 | 서버 함수 |
+|---|---|
+| report | `mac_report_decision(p_key, p_decision)` → id |
+| 중복 확인·대기 확인·answered 조회 | `mac_list_decisions(p_key, p_head, p_status)` |
+| delivered·done·result | `mac_set_result(p_key, p_id, p_patch)` — `p_patch.expect_status`가 있으면 그 상태일 때만 바꿈(한 번만 전달) |
+| register·watch 신호 | `mac_upsert_session(p_key, p_head, p_project, p_desc, p_state)` |
+| 폰 알림 | Edge Function `notify` + `x-nangnang-key` 헤더 |
+
+`init`(공간 만들기)만은 service role 키가 필요합니다. `NANGNANG_SPACE_KEY`가 없으면 전처럼 service role REST를 씁니다.
+
 ## follow가 보내는 블록
 
 - 기본: `→ 보류:` 줄이 있고 `→ 결정:`·`→ 처리:`가 없는 블록 — 자동사냥이 사람에게 넘긴 것
