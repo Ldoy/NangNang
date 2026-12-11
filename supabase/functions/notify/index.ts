@@ -1,4 +1,5 @@
-// 냥냥 notify: POST {decision_id, body?, lang?: "en"|"ko"} (Authorization: Bearer <service role key>)
+// 냥냥 notify: POST {decision_id, body?, lang?: "en"|"ko"}
+//   인증: Authorization: Bearer <service role key> 또는 x-nangnang-key: <공간 맥 키>(0011, 그 공간 결재만)
 // → 그 결재와 같은 공간(space_id)의 구독에만 웹 푸시. 만료된 구독(404/410)은 지운다.
 //   space_id가 null인 결재·구독은 기본 공간(가장 먼저 만든 공간) 것으로 본다.
 // secrets: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT
@@ -46,10 +47,34 @@ async function serviceToken(req: Request): Promise<string | null> {
   return res.ok ? token : null;
 }
 
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// x-nangnang-key(공간 맥 키, 0011) → 그 공간 id. 없거나 틀리면 null
+async function macKeySpace(req: Request): Promise<string | null> {
+  const macKey = (req.headers.get("x-nangnang-key") ?? "").trim();
+  if (macKey.length < 32 || !SERVICE_KEY) return null;
+  const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
+  const { data } = await db
+    .from("spaces")
+    .select("id")
+    .eq("mac_key_hash", await sha256Hex(macKey))
+    .maybeSingle();
+  return data?.id ?? null;
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json(405, { error: "method not allowed" });
-  const key = await serviceToken(req);
-  if (!key) return json(401, { error: "unauthorized" });
+  // 인증: service role 토큰(전 공간) 또는 x-nangnang-key 맥 키(그 공간 결재만, 조회·발송은 service role로)
+  let key = await serviceToken(req);
+  let onlySpace: string | null = null;
+  if (!key) {
+    onlySpace = await macKeySpace(req);
+    if (!onlySpace) return json(401, { error: "unauthorized" });
+    key = SERVICE_KEY;
+  }
   if (!ensureVapid()) return json(500, { error: "VAPID secrets not set" });
 
   let input: { decision_id?: string; body?: string; lang?: string };
@@ -68,7 +93,10 @@ Deno.serve(async (req) => {
     .eq("id", input.decision_id)
     .maybeSingle();
   if (dErr) return json(500, { error: dErr.message });
-  if (!decision) return json(404, { error: "decision not found" });
+  // 맥 키면 남의 공간 결재는 없는 것처럼
+  if (!decision || (onlySpace && decision.space_id !== onlySpace)) {
+    return json(404, { error: "decision not found" });
+  }
 
   const { data: defSpace, error: spErr } = await db
     .from("spaces")
