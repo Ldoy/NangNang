@@ -21,6 +21,17 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+      - uses: denoland/setup-deno@v2
+        if: hashFiles('supabase/functions/**/*.ts') != ''
+        with:
+          deno-version: v2.x
+      - name: notify 타입 검사 (supabase/functions 있을 때만)
+        run: |
+          if [ -f supabase/functions/notify/index.ts ]; then
+            deno check supabase/functions/notify/index.ts
+          else
+            echo "supabase/functions/notify 없음 — 건너뜀"
+          fi
 
   mac:
     runs-on: ubuntu-latest
