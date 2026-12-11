@@ -169,7 +169,6 @@ export function SpaceApp() {
         />
       )}
       <PushButton
-        pin={pin}
         save={async (keys) => {
           if ((await saveSpacePush(token, pin, keys, { demo: fake })) === "fake") throw new Error(t.fakeNoSave);
         }}
