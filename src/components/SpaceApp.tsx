@@ -193,7 +193,7 @@ export function SpaceApp() {
           decisions={feed.decisions}
           sessions={feed.sessions}
           now={now}
-          renderCard={(d) => (
+          renderCard={(d, onLater) => (
             <DecisionCard
               key={d.id}
               t={t}
@@ -203,13 +203,26 @@ export function SpaceApp() {
               sending={sendingId === d.id}
               error={err?.id === d.id ? errText(t, err.msg) : ""}
               onConfirm={() => confirm(d)}
+              onLater={onLater}
             />
           )}
         />
       )}
       <PushButton
         save={async (keys) => {
-          if ((await saveSpacePush(token, pin, keys, { demo: fake })) === "fake") throw new Error(t.fakeNoSave);
+          let saved;
+          try {
+            saved = await saveSpacePush(token, pin, keys, { demo: fake });
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            // PIN이 틀렸거나 잠김: 탭의 PIN을 지우고 PIN 입력 화면으로(피드·확정과 같은 방식)
+            if (isPinError(msg)) {
+              setPinErr(errText(t, msg));
+              setSpacePin(token, "");
+            }
+            throw e;
+          }
+          if (saved === "fake") throw new Error(t.fakeNoSave);
         }}
       />
     </>

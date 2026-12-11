@@ -56,9 +56,12 @@ export function SessionFeed({
   decisions: Decision[];
   sessions: Session[];
   now: number;
-  renderCard: (d: Decision) => ReactNode;
+  renderCard: (d: Decision, onLater: () => void) => ReactNode;
 }) {
   const [filter, setFilter] = useState<string | null>(null);
+  // '나중에' 누른 카드 id(누른 순서). 그 헤드 묶음의 맨 뒤로만 옮기고 서버는 바꾸지 않음
+  const [later, setLater] = useState<string[]>([]);
+  const putLater = (id: string) => setLater((l) => [...l.filter((x) => x !== id), id]);
 
   const map = new Map<string, Group>();
   for (const d of decisions) {
@@ -70,9 +73,11 @@ export function SessionFeed({
   }
   const byOld = (a: Decision, b: Decision) => a.created_at.localeCompare(b.created_at);
   const byNew = (a: Decision, b: Decision) => b.created_at.localeCompare(a.created_at);
+  const laterRank = (d: Decision) => later.indexOf(d.id); // -1 = 안 미룸
+  const byOldLater = (a: Decision, b: Decision) => laterRank(a) - laterRank(b) || byOld(a, b);
   // 대기 있는 헤드가 위, 그다음 이름순
   const groups = [...map.values()]
-    .map((g) => ({ ...g, open: g.open.sort(byOld), past: g.past.sort(byNew) }))
+    .map((g) => ({ ...g, open: g.open.sort(byOldLater), past: g.past.sort(byNew) }))
     .sort((a, b) => b.waiting - a.waiting || a.head.localeCompare(b.head));
   const total = groups.reduce((n, g) => n + g.waiting, 0);
   const visible = filter === null ? groups : groups.filter((g) => g.head === filter);
@@ -102,11 +107,11 @@ export function SessionFeed({
       {visible.map((g) => (
         <section key={g.head} className={styles.headSection}>
           <SessionLine t={t} head={g.head || null} sessions={sessions} now={now} pending={g.waiting} />
-          {g.open.map((d) => renderCard(d))}
+          {g.open.map((d) => renderCard(d, () => putLater(d.id)))}
           {g.past.length > 0 && (
             <details className={styles.recent}>
               <summary>{t.recent(g.past.length)}</summary>
-              {g.past.map((d) => renderCard(d))}
+              {g.past.map((d) => renderCard(d, () => putLater(d.id)))}
             </details>
           )}
         </section>

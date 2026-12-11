@@ -138,7 +138,7 @@ function DemoFeed({ scene }: { scene: DemoScene }) {
           decisions={shown}
           sessions={shownSessions}
           now={now}
-          renderCard={(d) => <DecisionCard key={d.id} {...cardProps(d)} />}
+          renderCard={(d, onLater) => <DecisionCard key={d.id} {...cardProps(d)} onLater={onLater} />}
         />
       ) : !current ? (
         <section className={styles.card}>
