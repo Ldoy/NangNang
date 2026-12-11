@@ -4,12 +4,12 @@ import type { Lang } from "./i18n";
 import type { Decision, Session } from "./types";
 
 /**
- * v1.2 개인 공간(space) RPC 인터페이스 — 서버 호출은 이 파일에만 둔다.
- * 인자 이름은 가정(N2 마이그레이션 0005 PR이 나오면 여기만 맞춤).
- *   get_space_feed(p_token, p_pin) → { sessions, decisions }
- *   answer_decision(p_token, p_pin, p_id, p_choice)  (token 받는 새 판)
+ * v1.2 개인 공간(space) RPC — 서버 호출은 이 파일에만 둔다. 모양은 마이그레이션 0005(PR #28)로 확정.
+ *   get_space_feed(p_token, p_pin) → jsonb { space_id, sessions(head 순), decisions(최근 200개, 최신 먼저) }
+ *   answer_decision(p_token, p_id, p_choice, p_pin) → decisions 행 (이름 인자라 옛 3인자 판과 안 겹침)
+ * 오류: 틀린 PIN·모르는 토큰 → 'invalid pin', 제한 → 'too many attempts', 다른 공간 결재 → 'decision not found'
  */
-export type SpaceFeed = { sessions: Session[]; decisions: Decision[] };
+export type SpaceFeed = { space_id?: string; sessions: Session[]; decisions: Decision[] };
 
 export async function getSpaceFeed(token: string, pin: string, opts: { demo: boolean; lang: Lang }): Promise<SpaceFeed> {
   if (opts.demo || !supabase) {
@@ -19,7 +19,7 @@ export async function getSpaceFeed(token: string, pin: string, opts: { demo: boo
   const { data, error } = await supabase.rpc("get_space_feed", { p_token: token, p_pin: pin });
   if (error) throw new Error(error.message);
   const feed = (data ?? {}) as Partial<SpaceFeed>;
-  return { sessions: feed.sessions ?? [], decisions: feed.decisions ?? [] };
+  return { space_id: feed.space_id, sessions: feed.sessions ?? [], decisions: feed.decisions ?? [] };
 }
 
 export async function answerSpaceDecision(

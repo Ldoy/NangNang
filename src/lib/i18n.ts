@@ -94,6 +94,8 @@ export const DICT = {
       "too many attempts": "PIN을 여러 번 틀려서 10분 동안 잠겼어요.",
       "already answered": "이미 다른 답으로 정해졌어요.",
       "invalid token": "링크가 맞지 않아요. 받은 링크를 다시 열어 주세요.",
+      "decision not found": "이 공간의 결정이 아니에요.",
+      "invalid choice": "없는 선택지예요.",
     } as Record<string, string>,
   },
   en: {
@@ -150,6 +152,8 @@ export const DICT = {
       "too many attempts": "Too many wrong PINs. Locked for 10 minutes.",
       "already answered": "This was already answered with a different choice.",
       "invalid token": "This link doesn't work. Please open the link you received again.",
+      "decision not found": "This decision isn't in this space.",
+      "invalid choice": "That option doesn't exist.",
     } as Record<string, string>,
   },
 };
