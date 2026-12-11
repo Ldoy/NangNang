@@ -22,7 +22,8 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
   python3 mac/nangnang.py follow --notes <head-X-notes.md> [--head X] [--all-open] [--once]
       30초마다 notes의 '## 결재 대기' 칸을 읽어 폰에 보낼 블록만 report한다.
       기본: '→ 보류:' 줄이 생긴 블록(자동사냥이 멈춘 것). --all-open: '→ 결정'·'→ 처리'가 없는 블록 전부.
-      보낸 번호는 mac/.nangnang-state.json(git 제외)에 적어 두 번 보내지 않는다.
+      보낸 번호는 상태 파일에 적어 두 번 보내지 않는다: 옛 mac/.nangnang-state.json이 있으면 그것,
+      없으면 ~/.config/nangnang/state-<head>.json.
       첫 실행 때 이미 결정된 옛 블록은 보낸 것으로 표시한다(한꺼번에 쏟지 않음).
       `watch --follow <notes>`로 watch와 같이 돌릴 수도 있다.
 
@@ -31,6 +32,12 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       링크 <NANGNANG_SITE_URL>/s/<token>과 PIN을 한 번만 보여 주고, mac/.env에
       NANGNANG_SPACE_ID·NANGNANG_SPACE_TOKEN을 적는다(다른 줄은 그대로, PIN은 파일에 안 씀).
       --auto면 6자리 PIN을 만든다. 이미 공간이 있으면 --force 없이는 새로 만들지 않는다.
+
+  python3 mac/nangnang.py start --notes <head-X-notes.md> [--head X] [--all-open]
+      `watch --follow <notes>`를 백그라운드로 띄운다. pid·로그는 ~/.config/nangnang/<head>.pid·<head>.log.
+      이미 돌고 있으면 알리고 끝. URL·키·HEAD_SURFACE가 없으면 띄우지 않는다.
+  python3 mac/nangnang.py stop [--head X]      start로 띄운 watch를 끈다(pid 파일 기준, 없으면 한 줄)
+  python3 mac/nangnang.py status               start로 띄운 watch들의 head·pid·로그 마지막 줄
 
   python3 mac/nangnang.py register [--head N] --project <이름> --desc '<한 줄>'
       sessions에 이 헤드를 등록(upsert, 처음 한 번). state는 대기 중 결정이 있으면 waiting, 없으면 working.
@@ -62,6 +69,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import time
@@ -415,7 +423,7 @@ def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print, beat
         raise SystemExit("NANGNANG_HEAD_SURFACE가 필요합니다(cmux surface ref)")
     beat = beat or Heartbeat(api, head or os.environ.get("NANGNANG_HEAD"), out=out)
     follower = Follower(api, follow, resolve_head(head), all_open, out=out,
-                        state_path=state_path or DEFAULT_STATE) if follow else None
+                        state_path=state_path) if follow else None
     while True:
         beat.tick()
         if follower:
@@ -437,7 +445,18 @@ PENDING_SECTION = re.compile(r"^##\s*(결재\s*대기|Pending decisions?)\s*$", 
 BLOCK_HEAD = re.compile(r"(?:결재|Decision)\s*#\s*(\d+)\s*[:：]", re.I)
 DECIDED = re.compile(r"^\s*→\s*(결정|처리)\s*[:：]")
 HELD = re.compile(r"^\s*→\s*보류\s*[:：]")
-DEFAULT_STATE = os.path.join(HERE, ".nangnang-state.json")
+DEFAULT_STATE = os.path.join(HERE, ".nangnang-state.json")  # 옛 위치(있으면 계속 씀)
+
+
+def config_dir(environ=None):
+    return os.path.dirname(config_env_path(environ))
+
+
+def default_state_path(head, environ=None):
+    """follow 상태 파일: 옛 mac/.nangnang-state.json이 있으면 그것, 없으면 ~/.config/nangnang/state-<head>.json"""
+    if os.path.isfile(DEFAULT_STATE):
+        return DEFAULT_STATE
+    return os.path.join(config_dir(environ), f"state-{head}.json")
 
 
 def pending_section(text):
@@ -484,6 +503,7 @@ def load_state(path):
 
 
 def save_state(path, state):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
@@ -493,8 +513,9 @@ def save_state(path, state):
 class Follower:
     """notes를 every초마다 읽어 폰에 보낼 블록만 report. 보낸 번호는 상태 파일에."""
 
-    def __init__(self, api, notes, head, all_open=False, every=30.0, state_path=DEFAULT_STATE,
+    def __init__(self, api, notes, head, all_open=False, every=30.0, state_path=None,
                  out=print, clock=time.monotonic):
+        state_path = state_path or default_state_path(head)
         self.api, self.notes, self.head, self.all_open = api, notes, head, all_open
         self.every, self.state_path, self.out, self.clock = every, state_path, out, clock
         self.key = f"{os.path.abspath(notes)}|{head}"
@@ -637,6 +658,120 @@ def cmd_result(api, no, text, head=None, out=print):
     return rows
 
 
+# ---------- start / stop / status: watch --follow를 백그라운드로 (v1.3) ----------
+
+def run_paths(head, environ=None):
+    d = config_dir(environ)
+    return os.path.join(d, f"{head}.pid"), os.path.join(d, f"{head}.log")
+
+
+def read_pid(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+OUR_WATCH = re.compile(r"nangnang(\.py)?\s+watch\b")
+
+
+def ps_command(pid):
+    return subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+
+
+def pid_is_ours(pid, ps=ps_command):
+    """살아 있고 명령줄이 `nangnang.py watch …`인 프로세스만(pid 재사용으로 남의 프로세스를 끄지 않게)."""
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    try:
+        return bool(OUR_WATCH.search(ps(pid)))
+    except OSError:
+        return False
+
+
+def last_line(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            lines = f.read().decode(errors="replace").strip().splitlines()
+        return lines[-1] if lines else ""
+    except OSError:
+        return ""
+
+
+def cmd_start(notes, head, all_open=False, env_file=None, environ=None, spawn=subprocess.Popen,
+              alive=pid_is_ours, out=print):
+    environ = os.environ if environ is None else environ
+    head = resolve_head(head)
+    missing = [k for k in ("NANGNANG_SUPABASE_URL", "NANGNANG_SERVICE_KEY", "NANGNANG_HEAD_SURFACE")
+               if not environ.get(k)]
+    if missing:
+        raise SystemExit(f"설정이 없습니다: {', '.join(missing)}(.env 또는 환경 변수)")
+    if not os.path.isfile(notes):
+        raise SystemExit(f"notes 파일이 없습니다: {notes}")
+    pid_path, log_path = run_paths(head, environ)
+    pid = read_pid(pid_path)
+    if pid and alive(pid):
+        out(f"이미 돌고 있음: 헤드 {head} pid {pid} (로그 {log_path})")
+        return pid
+    os.makedirs(os.path.dirname(pid_path), exist_ok=True)
+    cmd = [sys.executable, "-u", os.path.abspath(__file__), "watch", "--head", head,
+           "--follow", os.path.abspath(notes)]
+    if all_open:
+        cmd.append("--all-open")
+    if env_file:
+        cmd += ["--env", os.path.abspath(env_file)]
+    with open(log_path, "ab") as log:
+        proc = spawn(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                     start_new_session=True, env=dict(environ))
+    with open(pid_path, "w") as f:
+        f.write(str(proc.pid))
+    out(f"시작: 헤드 {head} pid {proc.pid} · 로그 {log_path}")
+    return proc.pid
+
+
+def cmd_stop(head, environ=None, alive=pid_is_ours, kill=os.kill, out=print):
+    head = resolve_head(head)
+    pid_path, _ = run_paths(head, environ)
+    pid = read_pid(pid_path)
+    if not pid:
+        out(f"헤드 {head}: 돌고 있는 watch 없음")
+        return False
+    if not alive(pid):
+        os.remove(pid_path)
+        out(f"헤드 {head}: 이미 멈춤(pid {pid}) — pid 파일 지움")
+        return False
+    kill(pid, signal.SIGTERM)
+    os.remove(pid_path)
+    out(f"멈춤: 헤드 {head} pid {pid}")
+    return True
+
+
+def cmd_status(environ=None, alive=pid_is_ours, out=print):
+    d = config_dir(environ)
+    try:
+        names = sorted(f for f in os.listdir(d) if f.endswith(".pid"))
+    except OSError:
+        names = []
+    if not names:
+        out("돌고 있는 watch 없음(start로 띄운 것만 보임)")
+        return []
+    rows = []
+    for name in names:
+        head = name[:-4]
+        pid_path, log_path = run_paths(head, environ)
+        pid = read_pid(pid_path)
+        state = "돌고 있음" if pid and alive(pid) else "멈춤"
+        rows.append((head, pid, state))
+        tail = last_line(log_path)
+        out(f"헤드 {head} · pid {pid} · {state}" + (f" · {tail}" if tail else ""))
+    return rows
+
+
 def guess_lang(title):
     """블록 언어: 제목에 한글이 없으면 영어 블록으로 본다."""
     return None if title and re.search(r"[가-힣]", title) else ("en" if title else None)
@@ -678,11 +813,29 @@ def main(argv=None):
     pin_group.add_argument("--pin")
     pin_group.add_argument("--auto", action="store_true")
     i.add_argument("--force", action="store_true")
+    st = sub.add_parser("start", parents=[common])
+    st.add_argument("--notes", required=True)
+    st.add_argument("--head")
+    st.add_argument("--all-open", action="store_true")
+    sp = sub.add_parser("stop", parents=[common])
+    sp.add_argument("--head")
+    sub.add_parser("status", parents=[common])
     s = sub.add_parser("result", parents=[common])
     s.add_argument("no", type=int)
     s.add_argument("text")
     s.add_argument("--head")
     a = p.parse_args(argv)
+
+    # 키 없이도 되는 명령
+    if a.cmd == "start":
+        cmd_start(a.notes, a.head, a.all_open, getattr(a, "env", None))
+        return 0
+    if a.cmd == "stop":
+        cmd_stop(a.head)
+        return 0
+    if a.cmd == "status":
+        cmd_status()
+        return 0
 
     api = Api(os.environ.get("NANGNANG_SUPABASE_URL"), os.environ.get("NANGNANG_SERVICE_KEY"))
     api.space_id = os.environ.get("NANGNANG_SPACE_ID") or None

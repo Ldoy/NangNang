@@ -695,5 +695,123 @@ class EnvPathTest(unittest.TestCase):
                     os.environ[k] = v
 
 
+class FakeProc:
+    def __init__(self, pid):
+        self.pid = pid
+
+
+class StartStopTest(unittest.TestCase):
+    """임시 HOME(XDG_CONFIG_HOME)·가짜 프로세스로 start/stop/status."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.env = {"XDG_CONFIG_HOME": os.path.join(self.root, "cfg"), "NANGNANG_SUPABASE_URL": "https://x",
+                    "NANGNANG_SERVICE_KEY": "k", "NANGNANG_HEAD_SURFACE": "s"}
+        self.notes = os.path.join(self.root, "head-N-notes.md")
+        with open(self.notes, "w") as f:
+            f.write("## 결재 대기\n")
+        self.spawned, self.killed, self.live, self.msgs = [], [], set(), []
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root)
+
+    def spawn(self, cmd, **kw):
+        self.spawned.append((cmd, kw))
+        pid = 4000 + len(self.spawned)
+        self.live.add(pid)
+        return FakeProc(pid)
+
+    def alive(self, pid):
+        return pid in self.live
+
+    def kill(self, pid, sig):
+        self.killed.append((pid, sig))
+        self.live.discard(pid)
+
+    def start(self, **kw):
+        return n.cmd_start(self.notes, "N", environ=self.env, spawn=self.spawn, alive=self.alive,
+                           out=self.msgs.append, **kw)
+
+    def test_start_writes_pid_and_log(self):
+        pid = self.start(all_open=True, env_file="x.env")
+        pid_path, log_path = n.run_paths("N", self.env)
+        self.assertEqual(pid_path, os.path.join(self.root, "cfg", "nangnang", "N.pid"))
+        self.assertEqual(n.read_pid(pid_path), pid)
+        cmd, kw = self.spawned[0]
+        self.assertEqual(cmd[3:7], ["watch", "--head", "N", "--follow"])
+        self.assertEqual(cmd[7], os.path.abspath(self.notes))
+        self.assertIn("--all-open", cmd)
+        self.assertEqual(cmd[-2:], ["--env", os.path.abspath("x.env")])
+        self.assertTrue(kw["start_new_session"])
+        self.assertTrue(os.path.isfile(log_path))
+
+    def test_start_twice_reports_running(self):
+        first = self.start()
+        self.assertEqual(self.start(), first)
+        self.assertEqual(len(self.spawned), 1)
+        self.assertIn("이미 돌고 있음", self.msgs[-1])
+
+    def test_start_replaces_stale_pid(self):
+        first = self.start()
+        self.live.discard(first)
+        self.assertNotEqual(self.start(), first)
+        self.assertEqual(len(self.spawned), 2)
+
+    def test_start_needs_config_and_notes(self):
+        del self.env["NANGNANG_HEAD_SURFACE"]
+        with self.assertRaises(SystemExit):
+            self.start()
+        self.env["NANGNANG_HEAD_SURFACE"] = "s"
+        os.unlink(self.notes)
+        with self.assertRaises(SystemExit):
+            self.start()
+        self.assertEqual(self.spawned, [])
+
+    def test_stop(self):
+        pid = self.start()
+        self.assertTrue(n.cmd_stop("N", self.env, alive=self.alive, kill=self.kill, out=self.msgs.append))
+        self.assertEqual(self.killed, [(pid, n.signal.SIGTERM)])
+        self.assertIsNone(n.read_pid(n.run_paths("N", self.env)[0]))
+        self.assertFalse(n.cmd_stop("N", self.env, alive=self.alive, kill=self.kill, out=self.msgs.append))
+        self.assertIn("없음", self.msgs[-1])
+
+    def test_stop_stale_does_not_kill(self):
+        pid = self.start()
+        self.live.discard(pid)  # 죽었거나 pid가 남의 것이 됨
+        self.assertFalse(n.cmd_stop("N", self.env, alive=self.alive, kill=self.kill, out=self.msgs.append))
+        self.assertEqual(self.killed, [])
+
+    def test_status(self):
+        self.assertEqual(n.cmd_status(self.env, alive=self.alive, out=self.msgs.append), [])
+        pid = self.start()
+        with open(n.run_paths("N", self.env)[1], "a") as f:
+            f.write("전달: 헤드 N 결재#3 ①\n")
+        rows = n.cmd_status(self.env, alive=self.alive, out=self.msgs.append)
+        self.assertEqual(rows, [("N", pid, "돌고 있음")])
+        self.assertIn("결재#3 ①", self.msgs[-1])
+
+    def test_default_state_path(self):
+        legacy = os.path.join(self.root, "legacy.json")
+        orig = n.DEFAULT_STATE
+        n.DEFAULT_STATE = legacy
+        try:
+            self.assertEqual(n.default_state_path("N", self.env),
+                             os.path.join(self.root, "cfg", "nangnang", "state-N.json"))
+            with open(legacy, "w") as f:
+                f.write("{}")
+            self.assertEqual(n.default_state_path("N", self.env), legacy)
+        finally:
+            n.DEFAULT_STATE = orig
+
+    def test_pid_is_ours_rejects_dead_and_foreign(self):
+        self.assertFalse(n.pid_is_ours(2 ** 22 + 12345))  # 없는 pid
+        me = os.getpid()  # 살아 있는 pid로 명령줄만 바꿔 봄
+        self.assertTrue(n.pid_is_ours(me, ps=lambda p: "/usr/bin/python3 -u /x/mac/nangnang.py watch --head N"))
+        self.assertTrue(n.pid_is_ours(me, ps=lambda p: "/home/u/.local/bin/nangnang watch --head N"))
+        self.assertFalse(n.pid_is_ours(me, ps=lambda p: "zsh -c cd ~/NangNang && nangnang status"))
+        self.assertFalse(n.pid_is_ours(me, ps=lambda p: "/bin/sleep 30"))
+
+
 if __name__ == "__main__":
     unittest.main()
