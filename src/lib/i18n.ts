@@ -44,7 +44,6 @@ export const DICT = {
     brand: "냥냥이 보고합니다.",
     guide: "소개",
     pinTitle: "처음 한 번만 PIN을 알려 주세요",
-    pinSub: "이 기기에 저장돼서 다음부터는 묻지 않아요.",
     pinEnter: "들어가기",
     fakeBadge: "가짜 데이터 모드 · Supabase 연결 전",
     loading: "냥냥이가 결정을 찾는 중…",
@@ -83,7 +82,6 @@ export const DICT = {
       done: "완료",
       expired: "만료",
     },
-    fakeResult: "가짜 모드: 헤드가 이어서 진행했어요.",
     push: {
       idle: "🔔 알림 켜기",
       working: "켜는 중…",
@@ -107,7 +105,6 @@ export const DICT = {
     brand: "NangNang has a decision for you",
     guide: "About",
     pinTitle: "Enter your PIN once",
-    pinSub: "It is saved on this device, so we won't ask again.",
     pinEnter: "Enter",
     fakeBadge: "Fake data mode · Supabase not connected",
     loading: "NangNang is looking for decisions…",
@@ -146,7 +143,6 @@ export const DICT = {
       done: "Done",
       expired: "Expired",
     },
-    fakeResult: "Fake mode: the head carried on.",
     push: {
       idle: "🔔 Turn on notifications",
       working: "Turning on…",

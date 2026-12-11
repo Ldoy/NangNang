@@ -1,9 +1,17 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useParams } from "next/navigation";
 import styles from "@/app/page.module.css";
-import { answerSpaceDecision, getSpaceFeed, readSpacePin, saveSpacePush, writeSpacePin, type SpaceFeed } from "@/lib/space";
+import {
+  answerSpaceDecision,
+  getSpaceFeed,
+  readSpacePin,
+  saveSpacePush,
+  subscribeSpace,
+  writeSpacePin,
+  type SpaceFeed,
+} from "@/lib/space";
 import { isFakeMode } from "@/lib/supabase";
 import type { Decision } from "@/lib/types";
 import { errText, useLang, useT } from "@/lib/i18n";
@@ -12,7 +20,9 @@ import { PinGate } from "./PinGate";
 import { PushButton } from "./PushButton";
 import { SessionFeed } from "./SessionFeed";
 
-const POLL_MS = 20000; // 공간별 비공개 Realtime 전까지는 다시 불러오기로
+const POLL_MS = 20000; // 신호 구독이 없거나 실패했을 때
+const POLL_LIVE_MS = 60000; // 신호를 받는 동안(놓친 신호 대비)
+const SIGNAL_BATCH_MS = 1000; // 연속 신호는 1초 묶어 한 번만 다시 읽음
 const noopSubscribe = () => () => {};
 const readDemo = () => new URLSearchParams(window.location.search).has("demo");
 
@@ -51,6 +61,8 @@ export function SpaceApp() {
   const [err, setErr] = useState<{ id: string; msg: string } | null>(null);
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
+  const loadRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (!pin || !token) return;
@@ -70,8 +82,8 @@ export function SpaceApp() {
           } else setErr({ id: "", msg: e.message });
         },
       );
+    loadRef.current = load;
     load();
-    const id = fake ? undefined : setInterval(load, POLL_MS);
     // 알림을 눌러 이 창으로 돌아오면 바로 다시 불러옴(sw.js가 /s/ 창은 포커스만 함)
     const onFocus = () => {
       if (!fake) load();
@@ -79,10 +91,37 @@ export function SpaceApp() {
     window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
-      clearInterval(id);
+      loadRef.current = () => {}; // PIN이 바뀌면 옛 PIN으로 다시 부르지 않게
       window.removeEventListener("focus", onFocus);
     };
   }, [pin, token, fake, lang, t]);
+
+  // 폴링: 신호를 받는 동안 60초, 아니면 20초. 가짜는 폴링 없음
+  useEffect(() => {
+    if (!pin || !token || fake) return;
+    const id = setInterval(() => loadRef.current(), live ? POLL_LIVE_MS : POLL_MS);
+    return () => clearInterval(id);
+  }, [pin, token, fake, live]);
+
+  // 공간 신호 구독(피드에 channel이 있을 때만). 페이지를 떠나거나 PIN·채널이 바뀌면 해제
+  const channel = loaded?.channel;
+  useEffect(() => {
+    if (!pin || !token || !channel) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onChanged = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        loadRef.current();
+      }, SIGNAL_BATCH_MS);
+    };
+    const stop = subscribeSpace(channel, onChanged, setLive, { demo: fake });
+    return () => {
+      stop();
+      clearTimeout(timer);
+      setLive(false);
+    };
+  }, [pin, token, channel, fake]);
 
   if (pin === null) return null;
   if (!token) return <p className={styles.error}>{t.spaceBadLink}</p>;
