@@ -3,3 +3,4 @@
 __pycache__/
 .nangnang-state.json
 .nangnang-state.json.tmp
+.env.tmp
