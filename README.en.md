@@ -15,6 +15,9 @@ Open the personal link (`/s/…`) that `nangnang init` gives you on your phone, 
 |---|---|
 | <img src="public/demo/v1-feed.png" width="240" alt="Session feed with several heads"> | <img src="public/demo/v1-space.png" width="240" alt="Personal link PIN screen"> |
 
+<img src="public/demo/v1-feed.gif" width="240" alt="Filtering by head chip, Later, and confirming (fake data)"><br>
+Filter by head chip → 'Later' → confirm → work resumes and finishes (fake data; the UI shown is Korean)
+
 When you run several AI coding sessions at once, NangNang pings your phone only at the moments a human has to decide.
 Pick an option on the card and the answer is typed straight into the original Mac session, so the work keeps going.
 (Built for Supabase Builder Day)
