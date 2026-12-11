@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nangnang"
+version = "1.4.0"
+description = "냥냥 맥 CLI — 헤드 세션 결재를 폰 카드로 보내고, 폰에서 고른 답을 헤드 창에 넣습니다"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Ldoy/NangNang"
+
+[project.scripts]
+nangnang = "nangnang:main"
+
+[tool.setuptools]
+py-modules = ["nangnang"]
