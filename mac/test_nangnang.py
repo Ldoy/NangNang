@@ -1050,5 +1050,118 @@ class InitPublicTest(unittest.TestCase):
             self.run_init(env, http)
 
 
+class HookTest(unittest.TestCase):
+    """임시 프로젝트 폴더에만 씀."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.proj = os.path.join(self.root, "proj")
+        os.makedirs(self.proj)
+        self.notes = os.path.join(self.root, "head-N-notes.md")
+        open(self.notes, "w").close()
+        self.path = os.path.join(self.proj, ".claude", "settings.local.json")
+        self.msgs = []
+        self.which = lambda name: None  # 설치판 없음 → python3 + 이 파일
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root)
+
+    def load(self):
+        with open(self.path) as f:
+            return json.load(f)
+
+    def install(self, head="N", now="t1"):
+        return n.cmd_hook_install(self.proj, self.notes, head, which=self.which, out=self.msgs.append, now=now)
+
+    def test_print_shape(self):
+        n.cmd_hook_print(self.notes, "N", which=lambda name: "/bin/nangnang", out=self.msgs.append)
+        data = json.loads(self.msgs[0])
+        (group,), = data["hooks"].values()
+        hook, = group["hooks"]
+        self.assertEqual(list(data["hooks"]), ["SessionStart"])
+        self.assertEqual(hook["type"], "command")
+        self.assertTrue(hook["command"].startswith("nangnang start --notes "))
+        self.assertIn("--head N", hook["command"])
+        self.assertIn("|| true", hook["command"])
+        self.assertTrue(hook["command"].endswith("# nangnang-hook:N"))
+
+    def test_install_new_file_no_backup(self):
+        self.assertTrue(self.install())
+        hooks = self.load()["hooks"]["SessionStart"]
+        self.assertEqual(len(hooks), 1)
+        self.assertIn("nangnang.py", hooks[0]["hooks"][0]["command"])
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["settings.local.json"])
+
+    def test_install_merges_and_backs_up(self):
+        os.makedirs(os.path.dirname(self.path))
+        orig = {"permissions": {"allow": ["Bash(ls)"]},
+                "hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}],
+                          "Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}
+        with open(self.path, "w") as f:
+            json.dump(orig, f)
+        self.assertTrue(self.install(now="t1"))
+        data = self.load()
+        self.assertEqual(data["permissions"], orig["permissions"])
+        self.assertEqual(data["hooks"]["Stop"], orig["hooks"]["Stop"])
+        self.assertEqual(data["hooks"]["SessionStart"][0], orig["hooks"]["SessionStart"][0])
+        self.assertEqual(len(data["hooks"]["SessionStart"]), 2)
+        with open(self.path + ".bak-t1") as f:
+            self.assertEqual(json.load(f), orig)
+        # 같은 헤드 다시 → 건너뜀, 파일·백업 안 늘어남
+        self.assertFalse(self.install(now="t2"))
+        self.assertEqual(len(self.load()["hooks"]["SessionStart"]), 2)
+        self.assertFalse(os.path.exists(self.path + ".bak-t2"))
+        # 다른 헤드는 따로
+        self.assertTrue(self.install(head="B", now="t3"))
+        self.assertEqual(len(self.load()["hooks"]["SessionStart"]), 3)
+
+    def test_uninstall_only_ours(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as f:
+            json.dump({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}, f)
+        self.install(now="t1")
+        self.install(head="B", now="t2")
+        self.assertTrue(n.cmd_hook_uninstall(self.proj, "N", out=self.msgs.append, now="t3"))
+        cmds = [h["command"] for g in self.load()["hooks"]["SessionStart"] for h in g["hooks"]]
+        self.assertEqual(len(cmds), 2)
+        self.assertIn("echo hi", cmds)
+        self.assertTrue(any("nangnang-hook:B" in c for c in cmds))
+        self.assertFalse(n.cmd_hook_uninstall(self.proj, "N", out=self.msgs.append, now="t4"))
+        self.assertIn("없음", self.msgs[-1])
+
+    def test_uninstall_removes_empty_keys(self):
+        self.install()
+        n.cmd_hook_uninstall(self.proj, "N", out=self.msgs.append, now="t2")
+        self.assertEqual(self.load(), {})
+
+    def test_bad_json_untouched(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as f:
+            f.write("{not json")
+        with self.assertRaises(SystemExit):
+            self.install()
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "{not json")
+
+    def test_missing_notes_or_no_settings(self):
+        os.unlink(self.notes)
+        with self.assertRaises(SystemExit):
+            self.install()
+        self.assertFalse(os.path.exists(self.path))
+        self.assertFalse(n.cmd_hook_uninstall(self.proj, "N", out=self.msgs.append))
+
+    def test_quotes_paths_with_spaces(self):
+        spaced = os.path.join(self.root, "my notes.md")
+        open(spaced, "w").close()
+        cmd = n.hook_command(spaced, "N", which=lambda name: "/bin/nangnang")
+        self.assertIn(shlex_quote(spaced), cmd)
+
+
+def shlex_quote(s):
+    import shlex
+    return shlex.quote(s)
+
+
 if __name__ == "__main__":
     unittest.main()
