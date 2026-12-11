@@ -48,6 +48,7 @@ export async function getSpaceFeed(token: string, pin: string, opts: { demo: boo
  *   2. join_space_channel(p_token, p_pin) → 채널 이름(이 사용자를 공간 멤버로 등록)
  *   3. 'space:<이름>'을 private 채널로 구독
  * 1·2가 실패하면(익명 로그인 꺼짐, 0013 미적용, 틀린 PIN 등) get_space_feed가 준 channel을 공개 채널로 구독(옛 방식).
+ * 3이 CHANNEL_ERROR·TIMED_OUT이면 그 채널을 빼고 공개 채널로 한 번만 다시 붙는다(spaceChannelAction).
  */
 export function subscribeSpace(
   token: string,
@@ -65,15 +66,26 @@ export function subscribeSpace(
   const client = supabase;
   let stopped = false;
   let ch: RealtimeChannel | null = null;
+  let retried = false; // 비공개 → 공개 다시 붙기는 한 번만
 
   const listen = (name: string, isPrivate: boolean) => {
-    ch = client
+    const mine = client
       .channel(`space:${name}`, isPrivate ? { config: { private: true } } : undefined)
-      .on("broadcast", { event: "changed" }, () => onChanged())
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") onLive(true);
-        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") onLive(false);
-      });
+      .on("broadcast", { event: "changed" }, () => onChanged());
+    ch = mine; // subscribe 상태 콜백보다 먼저(현재 채널 비교용)
+    mine.subscribe((status) => {
+      if (stopped || ch !== mine) return; // 해제됐거나 이미 갈아탄 채널의 늦은 상태(CLOSED 등)는 무시
+      const action = spaceChannelAction(status, { isPrivate, retried });
+      if (action === "live") onLive(true);
+      else if (action === "down") onLive(false);
+      else if (action === "fallback") {
+        retried = true;
+        ch = null;
+        onLive(false); // 갈아타는 동안은 빠른 폴링
+        client.removeChannel(mine);
+        listen(feedChannel, false);
+      }
+    });
   };
 
   joinPrivateChannel(client, token, pin).then((name) => {
@@ -86,6 +98,24 @@ export function subscribeSpace(
     stopped = true;
     if (ch) client.removeChannel(ch);
   };
+}
+
+/**
+ * 채널 상태 → 할 일 (순수 함수).
+ *   SUBSCRIBED → live
+ *   비공개 채널의 CHANNEL_ERROR·TIMED_OUT, 아직 안 갈아탔으면 → fallback(공개 채널로 한 번 다시 붙기)
+ *   그 밖의 CHANNEL_ERROR·TIMED_OUT·CLOSED → down(부른 쪽이 빠른 폴링)
+ *   나머지(JOINING 등) → none
+ */
+export type SpaceChannelAction = "live" | "fallback" | "down" | "none";
+export function spaceChannelAction(
+  status: string,
+  ctx: { isPrivate: boolean; retried: boolean },
+): SpaceChannelAction {
+  if (status === "SUBSCRIBED") return "live";
+  if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && ctx.isPrivate && !ctx.retried) return "fallback";
+  if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") return "down";
+  return "none";
 }
 
 /** 익명 로그인 + join_space_channel. 어느 단계든 실패하면 null(부른 쪽이 공개 채널로) */
