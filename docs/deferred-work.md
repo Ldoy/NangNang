@@ -13,3 +13,17 @@
 - [ ] CLI가 notify 응답 코드 출력 (S5)
 - [ ] notify 함수 v2~v4 배포 기록 확인 (S4)
 - [ ] dev-system 설치·develop 흐름 정식화 (시연 뒤)
+
+## 2026-12-11
+
+- [ ] sessions 실데이터 화면 확인 (v1.0 PR #27)
+- [ ] 세션 피드 모드에 '나중에' 없음 (PR #27)
+- [ ] follow 첫 실행 때 '→ 보류'인데 결정 줄 없는 옛 블록을 보냄 — DB에 있으면 건너뜀 (PR #29)
+- [ ] 공간 알림 실기기 확인 (PR #33)
+- [ ] 공간 구독 저장 PIN 오류 때 PIN 안 지움 (PR #33)
+- [ ] /s 공간 신호 원격 확인 (PR #40)
+- [ ] 비공개 채널(realtime.messages RLS) 검토 (PR #40)
+- [ ] notify deno check 못 함 — 로컬에 deno 없음 (PR #42)
+- [ ] npm publish 뒤 사용법을 'npx nangnang'으로 교체 (PR #45)
+- [ ] 운영 DB 적용 대기 0004~0010 + notify 배포 — 순서 0004~0007 → 앱 전환 배포 → 0008~0010, 0010은 app_pin 삭제라 적용 전 백업 (결재#48 보류)
+- [ ] 원격 sessions 생기면 돌고 있는 옛 watch 재시작 (PR #26)
