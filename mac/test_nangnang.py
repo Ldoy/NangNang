@@ -379,5 +379,138 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.http.calls, [])
 
 
+FOLLOW_NOTES = """# 헤드 N notes
+## 상황
+- 결재#3: 이건 상황 칸이라 무시
+  선택지: ① 가 (추천)
+
+## 결재 대기
+- [12-10 19:54] (헤드 N) 결재#1: 옛것, 이미 결정
+  선택지: ① 가 (추천) ② 나
+  → 결정: ① (사장, 12-10 19:56)
+- [12-10 20:00] (헤드 N) 결재#2: 열려 있음(보류 아님)
+  선택지: ① 가 (추천) ② 나
+- [12-10 20:10] (헤드 N) 결재#4: 보류된 것
+  종류: 운영 배포·릴리스
+  선택지: ① 배포 (추천) ② 보류
+  근거: 결재#2 ① 다음
+  → 보류: 운영 배포·릴리스 (자동사냥)
+
+## 기록
+- 결재#9: 기록 칸
+  선택지: ① 가
+"""
+
+
+class FollowTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.notes = os.path.join(self.dir, "head-N-notes.md")
+        self.state = os.path.join(self.dir, "state.json")
+        self.write(FOLLOW_NOTES)
+        self.api = FakeApi()
+        self.t = [0.0]
+        self.msgs = []
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def write(self, text):
+        with open(self.notes, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def follower(self, **kw):
+        return n.Follower(self.api, self.notes, "N", state_path=self.state, out=self.msgs.append,
+                          clock=lambda: self.t[0], **kw)
+
+    def test_scan_only_pending_section(self):
+        blocks = n.scan_blocks(n.pending_section(FOLLOW_NOTES))
+        self.assertEqual([(b["no"], b["held"], b["decided"]) for b in blocks],
+                         [(1, False, True), (2, False, False), (4, True, False)])
+
+    def test_default_sends_held_only_once(self):
+        f = self.follower()
+        self.assertEqual(f.tick(), [4])
+        self.assertEqual(self.api.rows[0]["kind"], "운영 배포·릴리스")
+        self.assertEqual(self.api.rows[0]["reason"], "결재#2 ① 다음")
+        self.t[0] = 31
+        self.assertEqual(f.tick(), [])
+        # 새 follower(재시작)도 상태 파일로 중복 막음
+        self.assertEqual(self.follower().tick(), [])
+        self.assertEqual(len(self.api.rows), 1)
+        with open(self.state) as fp:
+            self.assertEqual(json.load(fp)[f"{os.path.abspath(self.notes)}|N"], [1, 4])
+
+    def test_all_open(self):
+        self.assertEqual(self.follower(all_open=True).tick(), [2, 4])
+
+    def test_first_run_marks_decided_and_new_block_later(self):
+        f = self.follower()
+        f.tick()
+        self.write(FOLLOW_NOTES.replace("## 기록", """- [12-10 20:30] (헤드 N) 결재#5: 새 보류
+  선택지: ① 함 (추천) ② 안 함
+  → 보류: 운영 DB 직접 적용
+
+## 기록"""))
+        self.t[0] = 31
+        self.assertEqual(f.tick(), [5])
+        self.assertNotIn(1, [r["no"] for r in self.api.rows])
+
+    def test_decided_after_held_is_not_sent(self):
+        self.write(FOLLOW_NOTES.replace("  → 보류: 운영 배포·릴리스 (자동사냥)",
+                                        "  → 보류: 운영 배포·릴리스 (자동사냥)\n  → 결정: ① (사장)"))
+        self.assertEqual(self.follower().tick(), [])
+
+    def test_throttle_30s(self):
+        f = self.follower()
+        f.tick()
+        self.write(FOLLOW_NOTES.replace("결재#2: 열려 있음(보류 아님)\n  선택지: ① 가 (추천) ② 나",
+                                        "결재#2: 열려 있음\n  선택지: ① 가 (추천) ② 나\n  → 보류: x"))
+        self.t[0] = 10
+        self.assertEqual(f.tick(), [])
+        self.t[0] = 30
+        self.assertEqual(f.tick(), [2])
+
+    def test_send_failure_retries_and_warns_once(self):
+        calls = {"n": 0}
+        real = self.api.insert
+
+        def flaky(row):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise RuntimeError("HTTP 503")
+            return real(row)
+        self.api.insert = flaky
+        f = self.follower()
+        self.assertEqual(f.tick(), [])
+        self.t[0] = 31
+        self.assertEqual(f.tick(), [])
+        self.t[0] = 62
+        self.assertEqual(f.tick(), [4])
+        self.assertEqual(sum("보내기 실패" in m for m in self.msgs), 1)
+
+    def test_bad_block_skipped_with_one_warning(self):
+        self.write(FOLLOW_NOTES.replace("  선택지: ① 배포 (추천) ② 보류\n", ""))
+        f = self.follower()
+        self.assertEqual(f.tick(), [])
+        self.t[0] = 31
+        f.tick()
+        self.assertEqual(sum("못 읽어" in m for m in self.msgs), 1)
+
+    def test_missing_notes_warns(self):
+        os.unlink(self.notes)
+        self.assertEqual(self.follower().tick(), [])
+        self.assertIn("못 읽음", self.msgs[0])
+
+    def test_watch_with_follow(self):
+        self.api.answered = lambda head=None: []
+        self.api.upsert_session = lambda row: None
+        self.api.has_pending = lambda head: False
+        n.cmd_watch(self.api, "s", head="N", once=True, out=self.msgs.append,
+                    follow=self.notes, state_path=self.state)
+        self.assertEqual([r["no"] for r in self.api.rows], [4])
+
+
 if __name__ == "__main__":
     unittest.main()

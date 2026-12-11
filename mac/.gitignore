@@ -1,3 +1,5 @@
 .env
 .env.local
 __pycache__/
+.nangnang-state.json
+.nangnang-state.json.tmp

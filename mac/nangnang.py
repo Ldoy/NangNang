@@ -19,6 +19,13 @@ python3 표준 라이브러리만 쓴다(의존성 없음).
       헤드(--head 또는 NANGNANG_HEAD)를 알면 60초마다 sessions에 last_seen·state 신호를 보낸다.
       신호가 실패해도(테이블 없음 등) 경고는 처음 한 번만 내고 전달은 계속한다.
 
+  python3 mac/nangnang.py follow --notes <head-X-notes.md> [--head X] [--all-open] [--once]
+      30초마다 notes의 '## 결재 대기' 칸을 읽어 폰에 보낼 블록만 report한다.
+      기본: '→ 보류:' 줄이 생긴 블록(자동사냥이 멈춘 것). --all-open: '→ 결정'·'→ 처리'가 없는 블록 전부.
+      보낸 번호는 mac/.nangnang-state.json(git 제외)에 적어 두 번 보내지 않는다.
+      첫 실행 때 이미 결정된 옛 블록은 보낸 것으로 표시한다(한꺼번에 쏟지 않음).
+      `watch --follow <notes>`로 watch와 같이 돌릴 수도 있다.
+
   python3 mac/nangnang.py register [--head N] --project <이름> --desc '<한 줄>'
       sessions에 이 헤드를 등록(upsert, 처음 한 번). state는 대기 중 결정이 있으면 waiting, 없으면 working.
 
@@ -260,7 +267,11 @@ def resolve_head(arg, parsed=None):
 
 def cmd_report(api, notes, no, head=None, force=False, out=print):
     with open(notes, encoding="utf-8") as f:
-        block = parse_block(f.read(), no)
+        return report_text(api, f.read(), no, head, force, out)
+
+
+def report_text(api, text, no, head=None, force=False, out=print):
+    block = parse_block(text, no)
     lang = block.pop("lang", None)
     block["head"] = resolve_head(head, block)
     if not force:
@@ -327,18 +338,147 @@ class Heartbeat:
             return False
 
 
-def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print, beat=None):
+def cmd_watch(api, surface, head=None, once=False, interval=3.0, out=print, beat=None,
+              follow=None, all_open=False, state_path=None):
     if not surface:
         raise SystemExit("NANGNANG_HEAD_SURFACE가 필요합니다(cmux surface ref)")
     beat = beat or Heartbeat(api, head or os.environ.get("NANGNANG_HEAD"), out=out)
+    follower = Follower(api, follow, resolve_head(head), all_open, out=out,
+                        state_path=state_path or DEFAULT_STATE) if follow else None
     while True:
         beat.tick()
+        if follower:
+            follower.tick()
         try:
             deliver_once(api, surface, head, out=out)
         except Exception as e:
             if once:
                 raise
             out(f"조회 실패, 다시 시도: {e}")
+        if once:
+            return
+        time.sleep(interval)
+
+
+# ---------- follow: notes '## 결재 대기'를 보고 자동 report (v1.3) ----------
+
+PENDING_SECTION = re.compile(r"^##\s*(결재\s*대기|Pending decisions?)\s*$", re.I)
+BLOCK_HEAD = re.compile(r"(?:결재|Decision)\s*#\s*(\d+)\s*[:：]", re.I)
+DECIDED = re.compile(r"^\s*→\s*(결정|처리)\s*[:：]")
+HELD = re.compile(r"^\s*→\s*보류\s*[:：]")
+DEFAULT_STATE = os.path.join(HERE, ".nangnang-state.json")
+
+
+def pending_section(text):
+    """'## 결재 대기' 칸만(다음 '## '까지). 없으면 빈 문자열."""
+    out, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = bool(PENDING_SECTION.match(line))
+            continue
+        if inside:
+            out.append(line)
+    return "\n".join(out)
+
+
+def scan_blocks(section):
+    """결재 대기 칸의 블록 → [{no, held, decided}] (적힌 순서)."""
+    blocks, cur, base = [], None, 0
+    for line in section.splitlines():
+        ind = len(line) - len(line.lstrip())
+        m = BLOCK_HEAD.search(line)
+        if m and (cur is None or ind <= base):
+            cur = {"no": int(m.group(1)), "held": False, "decided": False}
+            base = ind
+            blocks.append(cur)
+            continue
+        if cur is None or not line.strip():
+            continue
+        if ind <= base:  # 블록 밖의 새 항목
+            cur = None
+            continue
+        if DECIDED.match(line):
+            cur["decided"] = True
+        elif HELD.match(line):
+            cur["held"] = True
+    return blocks
+
+
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_state(path, state):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+class Follower:
+    """notes를 every초마다 읽어 폰에 보낼 블록만 report. 보낸 번호는 상태 파일에."""
+
+    def __init__(self, api, notes, head, all_open=False, every=30.0, state_path=DEFAULT_STATE,
+                 out=print, clock=time.monotonic):
+        self.api, self.notes, self.head, self.all_open = api, notes, head, all_open
+        self.every, self.state_path, self.out, self.clock = every, state_path, out, clock
+        self.key = f"{os.path.abspath(notes)}|{head}"
+        self.last = None
+        self.warned = set()
+
+    def wants(self, b):
+        if b["decided"]:
+            return False
+        return b["held"] or self.all_open
+
+    def warn_once(self, tag, msg):
+        if tag not in self.warned:
+            self.warned.add(tag)
+            self.out(msg)
+
+    def tick(self):
+        now = self.clock()
+        if self.last is not None and now - self.last < self.every:
+            return []
+        self.last = now
+        try:
+            with open(self.notes, encoding="utf-8") as f:
+                section = pending_section(f.read())
+        except OSError as e:
+            self.warn_once("read", f"⚠ notes를 못 읽음(계속 봄): {e}")
+            return []
+        blocks = scan_blocks(section)
+        state = load_state(self.state_path) or {}
+        sent = set(state.get(self.key, []))
+        if self.key not in state:  # 첫 실행: 이미 결정된 옛 블록은 보낸 것으로
+            sent |= {b["no"] for b in blocks if b["decided"]}
+        done = []
+        for b in blocks:
+            if b["no"] in sent or not self.wants(b):
+                continue
+            try:
+                report_text(self.api, section, b["no"], self.head, out=self.out)
+            except ParseError as e:
+                self.warn_once(("parse", b["no"]), f"⚠ 결재#{b['no']} 블록을 못 읽어 건너뜀: {e}")
+                continue
+            except Exception as e:  # 네트워크 등 — 다음 차례에 다시
+                self.warn_once(("send", b["no"]), f"⚠ 결재#{b['no']} 보내기 실패(다시 시도): {e}")
+                continue
+            sent.add(b["no"])
+            done.append(b["no"])
+        state[self.key] = sorted(sent)
+        save_state(self.state_path, state)
+        return done
+
+
+def cmd_follow(api, notes, head=None, all_open=False, once=False, interval=30.0, out=print):
+    f = Follower(api, notes, resolve_head(head), all_open, every=interval, out=out)
+    while True:
+        f.tick()
         if once:
             return
         time.sleep(interval)
@@ -386,6 +526,14 @@ def main(argv=None):
     w.add_argument("--once", action="store_true")
     w.add_argument("--head")
     w.add_argument("--interval", type=float, default=float(os.environ.get("NANGNANG_POLL", "3")))
+    w.add_argument("--follow", metavar="NOTES", help="이 notes도 30초마다 보고 자동 report")
+    w.add_argument("--all-open", action="store_true")
+    fo = sub.add_parser("follow")
+    fo.add_argument("--notes", required=True)
+    fo.add_argument("--head")
+    fo.add_argument("--all-open", action="store_true")
+    fo.add_argument("--once", action="store_true")
+    fo.add_argument("--interval", type=float, default=30.0)
     g = sub.add_parser("register")
     g.add_argument("--head")
     g.add_argument("--project", required=True)
@@ -401,7 +549,10 @@ def main(argv=None):
         if a.cmd == "report":
             cmd_report(api, a.notes, a.no, a.head, a.force)
         elif a.cmd == "watch":
-            cmd_watch(api, os.environ.get("NANGNANG_HEAD_SURFACE"), a.head, a.once, a.interval)
+            cmd_watch(api, os.environ.get("NANGNANG_HEAD_SURFACE"), a.head, a.once, a.interval,
+                      follow=a.follow, all_open=a.all_open)
+        elif a.cmd == "follow":
+            cmd_follow(api, a.notes, a.head, a.all_open, a.once, a.interval)
         elif a.cmd == "register":
             cmd_register(api, a.project, a.desc, a.head)
         else:

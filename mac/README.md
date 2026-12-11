@@ -1,0 +1,37 @@
+# 냥냥 맥 CLI (`mac/nangnang.py`)
+
+python3 표준 라이브러리만 씁니다. 자세한 옵션은 파일 맨 위 docstring에 있습니다.
+
+## 설정
+
+`mac/.env.example`을 `mac/.env`로 복사해서 채웁니다(git 제외).
+
+```
+NANGNANG_SUPABASE_URL=…
+NANGNANG_SERVICE_KEY=…      # 맥에만, 커밋 금지
+NANGNANG_HEAD_SURFACE=…     # 헤드 창 cmux surface
+NANGNANG_HEAD=N             # 선택
+```
+
+## 명령
+
+| 명령 | 하는 일 |
+|---|---|
+| `report <notes> <번호> [--head N]` | 결재 블록 하나를 폰 카드로 보냄 |
+| `watch [--head N] [--follow <notes>]` | 폰 답을 헤드 창에 입력, 60초마다 세션 신호, `--follow`면 자동 report도 |
+| `follow --notes <notes> [--head N] [--all-open]` | `## 결재 대기`에서 새 블록만 자동 report(30초마다) |
+| `register --project <이름> --desc '<한 줄>'` | 세션 등록 |
+| `result <번호> '<한 줄>'` | 결재 끝, 결과 한 줄 푸시 |
+
+## follow가 보내는 블록
+
+- 기본: `→ 보류:` 줄이 있고 `→ 결정:`·`→ 처리:`가 없는 블록 — 자동사냥이 사람에게 넘긴 것
+- `--all-open`: `→ 결정:`·`→ 처리:`가 없는 블록 전부
+- 보낸 번호는 `mac/.nangnang-state.json`(git 제외)에 적어 두 번 보내지 않습니다. 같은 헤드·번호가 DB에 이미 있어도 건너뜁니다.
+- 첫 실행 때 이미 결정된 옛 블록은 보낸 것으로 표시합니다.
+
+## 테스트
+
+```bash
+python3 -m unittest discover -s mac
+```
